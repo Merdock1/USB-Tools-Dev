@@ -36,7 +36,17 @@ If the page says "sin conexión con web.py" (no connection), the program is not 
 ### Terminal view
 
 `python3 usbmap/consola.py` shows the same tree in the terminal. It only rewrites the lines that change
-(no flicker). `Ctrl+C` quits. It can run at the same time as the web page.
+(no flicker). It can run at the same time as the web page.
+
+| Key / command | What it does |
+|---|---|
+| `m` | opens the **edit menu**: pick a device or connector by number, see all its details and edit it like on the web page (name with suggestions of names already used, hub power, connector shape, name and order). Enter goes back to the map |
+| `q` or `Ctrl+C` | quits |
+| `python3 usbmap/consola.py --nombre 1-4.2 "Nano V1"` | renames a device and exits (`""` = back to the system name) |
+| `python3 usbmap/consola.py --alimentacion 1-4 pc` | notes hub power (`pc`, `externa` or `""` to clear) and exits |
+
+The USB path (`1-4.2`) is shown at the end of each line of the map. Edits go to `banco.local.json`, the
+same file the web page uses, so they show up on both at once.
 
 ### What each click does on the page
 

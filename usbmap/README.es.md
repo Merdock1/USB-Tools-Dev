@@ -37,7 +37,17 @@ Si la página dice "sin conexión con web.py", el programa no está corriendo: a
 ### Consola
 
 `python3 usbmap/consola.py` muestra el mismo árbol en la terminal. Solo reescribe las líneas que
-cambian (no parpadea). `Ctrl+C` sale. Se puede usar a la vez que la página.
+cambian (no parpadea). Se puede usar a la vez que la página.
+
+| Tecla / comando | Qué hace |
+|---|---|
+| `m` | abre el **menú de edición**: elegís un dispositivo o conector por número, ves todos sus datos y lo editás como en la página (nombre con sugerencias de los ya usados, alimentación de hubs, forma, nombre y orden de conectores). Enter vuelve al mapa |
+| `q` o `Ctrl+C` | sale |
+| `python3 usbmap/consola.py --nombre 1-4.2 "Nano V1"` | pone un nombre y sale (`""` = vuelve al nombre del sistema) |
+| `python3 usbmap/consola.py --alimentacion 1-4 pc` | anota la alimentación de un hub (`pc`, `externa` o `""` para borrar) y sale |
+
+La ruta USB (`1-4.2`) aparece al final de cada renglón del mapa. Lo que se edita va a
+`banco.local.json`, el mismo archivo que usa la página: se ve en las dos al mismo tiempo.
 
 ### Qué hace cada clic en la página
 
