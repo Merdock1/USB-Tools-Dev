@@ -47,7 +47,6 @@ Full usage guide: [`usbmap/README.md`](usbmap/README.md) ([español](usbmap/READ
 | Path | Contents |
 |---|---|
 | `usbmap/` | Version 2: the USB map (web + terminal) |
-| `usbmon/` | Version 1 (cards, no tree), superseded by `usbmap/` |
 
 Personal data stays local: names, full serial numbers and power notes are stored in
 `usbmap/banco.local.json`, which is excluded from git.

@@ -49,7 +49,6 @@ Manual completo: [`usbmap/README.es.md`](usbmap/README.es.md) ([English](usbmap/
 | Carpeta | Contenido |
 |---|---|
 | `usbmap/` | Versión 2: el mapa USB (web y terminal) |
-| `usbmon/` | Versión 1 (tarjetas, sin árbol), reemplazada por `usbmap/` |
 
 Los datos personales quedan en la PC: nombres, series completas y notas de energía se guardan en
 `usbmap/banco.local.json`, que no se sube a git.
