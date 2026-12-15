@@ -1,0 +1,129 @@
+# usbmap — mapa USB "de la PC para afuera" (versión 2, etapa 2)
+
+*English version: [README.md](README.md)*
+
+Muestra lo que está enchufado en los USB de la PC, en árbol: conector → hub → dispositivo.
+Lo interno de la notebook (cámara, Bluetooth, hubs internos) no aparece.
+
+Solo Python 3 (biblioteca estándar), en Linux. **Solo mira:** nunca abre un puerto serie, así que no
+reinicia ninguna placa. La página escucha únicamente en `127.0.0.1` (no se abre desde la red).
+
+La página está en **castellano e inglés**: botones ES / EN arriba a la derecha (recuerda la elección; la
+primera vez sigue el idioma del navegador). La consola está en castellano.
+
+## Cómo usarlo
+
+Todos los comandos se escriben en una terminal, desde la carpeta del repositorio:
+
+```bash
+cd ~/Documentos/deepseek-harness/Mi_GitHub/USB-Tools-Dev
+```
+
+### Página web
+
+| Para… | Comando |
+|---|---|
+| Abrirla (se abre el navegador solo) | `python3 usbmap/web.py` |
+| Dejarla corriendo aunque cierres la terminal | `nohup python3 usbmap/web.py --sin-navegador > /dev/null 2>&1 &` |
+| Cerrarla | `Ctrl+C` en su terminal, o `pkill -f "web\.py"` |
+| Reiniciarla (después de un cambio en el programa) | `pkill -f "web\.py" ; nohup python3 usbmap/web.py --sin-navegador > /dev/null 2>&1 &` |
+| Usar otro puerto | `python3 usbmap/web.py --puerto 8800` |
+
+La dirección es **http://127.0.0.1:8766**. Al dejarla corriendo, la terminal muestra algo como
+`[1] 12345`: es normal (número de tarea y de proceso); Enter devuelve el cursor.
+
+Si la página dice "sin conexión con web.py", el programa no está corriendo: abrilo de nuevo.
+
+### Consola
+
+`python3 usbmap/consola.py` muestra el mismo árbol en la terminal. Solo reescribe las líneas que
+cambian (no parpadea). `Ctrl+C` sale. Se puede usar a la vez que la página.
+
+### Qué hace cada clic en la página
+
+| Dónde | Qué pasa |
+|---|---|
+| Nombre del dispositivo | copia la etiqueta nombre-lugar (por ejemplo `USB a RS485-1442`) |
+| Resto de la tarjeta | abre o cierra el detalle |
+| Un dato del detalle | copia ese dato |
+| Botón "copiar" | copia el nombre y todos los datos, uno por renglón |
+| Campo "nombre" + guardar (o Enter) | le pone nombre; mientras escribís sugiere los ya usados (flechas y Enter para elegir, Esc cierra) |
+| Hub: "PC" / "externa" | anota de dónde toma energía (otro clic lo borra) |
+| Conector: ▲ ▼, forma, nombre | ordena los conectores, anota si es USB-A o USB-C y le pone nombre |
+
+## Qué muestra
+
+- Hubs, placas y adaptadores serie (con su `/dev/tty…`), mouse, teclado, almacenamiento y otros.
+- **Alimentación de cada hub:** se elige en la web (botones "PC" / "externa"; otro clic la borra) y
+  se guarda en `banco.local.json` (fuera de git), por conector físico. Lo que declara el hub sobre
+  "fuente propia" se muestra en la ficha pero no se usa: muchos hubs baratos lo declaran sin tenerla.
+  Si un hub toma energía de la PC y lo conectado debajo pide más de 500 mA (consumo declarado),
+  aparece un aviso. La PC no mide tensión ni corriente reales: no tiene sensores por puerto.
+- Velocidad del enlace, qué programa tiene abierto cada puerto serie ("en uso").
+- Lo que se desconecta queda 5 minutos en gris, con la hora. Historial de altas y bajas.
+- Clic en un dispositivo: ruta USB (el conector físico, no cambia entre arranques), VID:PID,
+  fabricante, producto, serie enmascarada (últimos 4), drivers, consumo declarado, by-id.
+
+## Colores
+
+- **Borde de la tarjeta = cableado.** Conector de la PC: gris oscuro vacío, blanco en uso. Hub: por nivel
+  (1 = enchufado a la PC; 1 azul, 2 índigo, 3 violeta, 4 celeste, 5 gris azulado). Lo demás: por el número
+  de puerto donde está enchufado (1 rojo, 2 naranja, 3 amarillo, 4 verde, 5 turquesa, 6 rosa, 7 beige;
+  un hub de más puertos vuelve a empezar).
+- **Ícono, `/dev/tty` y etiqueta = familia** (AVR, ESP, STM32, RP2040, adaptador, serie sin familia).
+- La generación USB (1.1, 2.0, 3) va como texto. Arriba de la página hay una referencia de colores.
+
+## Conectores de la PC
+
+Debajo de "Esta PC" aparecen los conectores externos, también los vacíos. Linux da, en cualquier
+máquina: cuántos hay (`connect_type` = `hotplug`), si cada uno tiene par USB 3 (`peer`) y la
+velocidad máxima del controlador. La **forma** (USB-A o USB-C) solo la informa si la PC publica
+`/sys/class/typec`; si no, se elige en la web, junto con un nombre ("izquierdo", "derecho atrás").
+Eso se guarda en `banco.local.json` **por máquina** (fabricante y modelo), así el mismo programa
+sirve en otra PC sin mezclar datos. La velocidad real del conector la da el fabricante: el
+controlador puede llegar a más.
+
+## Cómo decide qué es externo
+
+Linux marca cada conector como `removable`, `fixed` o `unknown` (`/sys/bus/usb/devices/*/removable`).
+Se muestra lo `removable`, lo `unknown` (con la etiqueta "conector ?") y todo lo que cuelga de
+un hub externo. Lo `fixed` se oculta. Si algo interno se cuela, se agrega a `ocultar` en
+`alias.json`.
+
+## Nombres
+
+Cada dispositivo aparece con el **nombre que le da el sistema** (el "producto" que informa por USB;
+si no tiene, el fabricante, el chip o el VID:PID). Para ponerle otro: clic en el dispositivo, campo
+"nombre", guardar. Vacío vuelve al nombre del sistema. Se guarda en `banco.local.json` (fuera de git):
+
+- si tiene **serie**, el nombre lo sigue a cualquier conector;
+- si **no tiene serie única** (no tiene, o es de relleno como `0000` o `0001`), el nombre queda para ese
+  modelo **en ese lugar** (conector o puerto del hub). Así dos placas iguales conectadas a la vez tienen
+  cada una su nombre. Si se mueve de lugar, hay que volver a ponérselo.
+
+Cada dispositivo se muestra como **nombre-lugar**, por ejemplo `ESP8266MOD-1444` para la ruta `1-4.4.4`.
+El lugar no se guarda: sale de dónde está enchufado en ese momento y cambia solo si se mueve. Sirve
+para trabajar en una sesión (scripts, otras herramientas) sin confundir dos dispositivos con el mismo nombre. Copiar
+incluye esa etiqueta.
+
+Al escribir un nombre, la página sugiere los que ya se usaron alguna vez (se guardan en
+`banco.local.json`, en `nombres_usados`; no se borran aunque se quite el nombre de un dispositivo).
+
+`alias.json`: la lista de `ocultar` (algo interno que se cuele como externo). Las notas de cada
+dispositivo van en su perfil (etapa 3).
+
+## Desconectados e historial
+
+- Lo desconectado queda 5 minutos en gris aunque otro dispositivo ocupe el mismo conector.
+- El alta se anota en el historial unos 2 segundos después de enchufar, cuando el sistema ya le
+  asignó el puerto (`/dev/tty…`), así aparece con su nombre y su puerto.
+
+## Archivos
+
+| Archivo | Qué hace |
+|---|---|
+| `nucleo.py` | Lee `/sys`, arma el árbol y calcula los cambios (lo usan los dos) |
+| `web.py` | Servidor local y página |
+| `consola.py` | Vista de terminal: solo reescribe las líneas que cambian |
+| `alias.json` | Lista de ocultos |
+| `banco.local.json` | Lo que anotás desde la web: nombres de los dispositivos, nombres usados (para sugerir), alimentación de los hubs, forma, nombre y orden de los conectores (por máquina). Tiene series completas: **no se sube a git** |

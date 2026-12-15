@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+# Local data that may hold full serial numbers or IPs: never published
+local/
+*.local.json
+# Working notes, decisions and agent rules: kept on the owner's PC, not in the repository
+CLAUDE.md
+docs/
+usbmon/placas.json

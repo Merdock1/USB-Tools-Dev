@@ -1,0 +1,5 @@
+{
+ "_nota": "Reglas opcionales para ocultar algo interno que se cuele como externo. Reglas posibles: serie (completa), vidpid, ruta (conector físico, p. ej. 1-1.2) y byid (un trozo del nombre en /dev/serial/by-id). Los nombres se ponen desde la página. Ojo: una regla por chip vale para cualquier dispositivo con ese chip.",
+ "dispositivos": [],
+ "ocultar": []
+}

@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""
+web.py -- USB map "from the PC outwards" as a local web page.
+
+    python3 web.py                  # opens http://127.0.0.1:8766
+    python3 web.py --sin-navegador
+
+Read-only (never opens serial ports) and listens only on 127.0.0.1.
+"""
+import argparse
+import json
+import queue
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import nucleo
+
+
+class Estado:
+    """Shared server state: the USB watcher, the last snapshot and the open pages waiting for updates."""
+    def __init__(self):
+        """Creates the watcher and the listener list (one queue per open page)."""
+        self.vigia = nucleo.Vigia()
+        self.lock = threading.Lock()
+        self.oyentes = []
+        self.ultima = None
+        self.forzar = False
+
+    def bucle(self, periodo):
+        """Every "periodo" seconds reads the USB tree; on changes, sends the new snapshot to every open page."""
+        while True:
+            with self.lock:
+                eventos = self.vigia.paso()
+                foto = self.vigia.foto()
+            if eventos or self.ultima is None or self.forzar:
+                self.forzar = False
+                foto["eventos"] = [{"tipo": t, "ruta": d["ruta"]} for t, d, _ in eventos]
+                self.ultima = foto
+                with self.lock:
+                    for q in list(self.oyentes):
+                        q.put(foto)
+            time.sleep(periodo)
+
+
+def manejador(estado):
+    """Creates the HTTP request handler class, with access to the shared state."""
+    class H(BaseHTTPRequestHandler):
+        """Serves the page (GET /), the update stream (GET /eventos) and what is noted from the page (POST)."""
+        def log_message(self, *a):
+            """Does not log every request to the terminal."""
+            pass
+
+        def do_GET(self):
+            """"/" serves the page; "/eventos" keeps a stream open through which new snapshots arrive (Server-Sent Events)."""
+            if self.path == "/":
+                cuerpo = PAGINA.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+                return
+            if self.path != "/eventos":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            q = queue.Queue()
+            with estado.lock:
+                estado.oyentes.append(q)
+            try:
+                if estado.ultima:
+                    self._enviar(dict(estado.ultima, eventos=[]))
+                while True:
+                    try:
+                        self._enviar(q.get(timeout=15))
+                    except queue.Empty:
+                        self.wfile.write(b": latido\n\n")
+                        self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                with estado.lock:
+                    if q in estado.oyentes:
+                        estado.oyentes.remove(q)
+
+        def do_POST(self):
+            # Only from our own page: the X-Usbmap header forces a browser to ask for permission
+            # (CORS) before sending it from another site, and this server never grants it.
+            """Saves what is noted from the page: device name, hub power, connector shape/name/order."""
+            if self.path not in ("/alimentacion", "/conector", "/orden", "/nombre") or self.headers.get("X-Usbmap") != "1":
+                self.send_error(403)
+                return
+            try:
+                largo = min(int(self.headers.get("Content-Length", "0")), 1000)
+                datos = json.loads(self.rfile.read(largo) or b"{}")
+                if self.path == "/orden":
+                    nucleo.guardar_orden(datos.get("lista"))
+                elif self.path == "/nombre":
+                    nucleo.guardar_nombre(str(datos.get("ruta", "")), str(datos.get("nombre", "")))
+                elif self.path == "/alimentacion":
+                    nucleo.guardar_alimentacion(str(datos.get("ruta", "")), str(datos.get("valor", "")))
+                else:
+                    nucleo.guardar_conector(str(datos.get("clave", "")),
+                                            forma=datos["forma"] if "forma" in datos else None,
+                                            nombre=datos["nombre"] if "nombre" in datos else None)
+            except (ValueError, OSError):
+                self.send_error(400)
+                return
+            estado.forzar = True
+            self.send_response(204)
+            self.end_headers()
+
+        def _enviar(self, obj):
+            """Sends a snapshot through the update stream, in Server-Sent Events format."""
+            self.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode())
+            self.wfile.flush()
+    return H
+
+
+PAGINA = r"""<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>USB map</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--fondo:#0f1216;--panel:#171b21;--panel2:#1d222a;--borde:#2a313b;--linea:#3a4250;--texto:#e6e9ee;--suave:#8b93a0;
+--avr:#19b5b0;--esp:#f2a33a;--stm32:#3ecf8e;--rp2040:#e5527a;--adaptador:#a98bff;--serie:#d4b45c;--hub:#8b93a0;--otro:#b08968;--pc:#e6e9ee;--libre:#5c6370;--ocupado:#e6e9ee;--h1:#3b82f6;--h2:#6366f1;--h3:#a855f7;--h4:#0ea5e9;--h5:#94a3b8;--p1:#ef4444;--p2:#f97316;--p3:#eab308;--p4:#22c55e;--p5:#14b8a6;--p6:#ec4899;--p7:#d4a373;--aviso:#f2a33a;--rojo:#e5527a;--verde:#3ecf8e}
+@media (prefers-color-scheme: light){:root{--fondo:#f4f5f7;--panel:#fff;--panel2:#f7f8fa;--borde:#e1e4e8;--linea:#c9ced6;--texto:#1d2229;--suave:#68707c;--pc:#1d2229;--ocupado:#3a4250;--libre:#b4bac3}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--texto);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:baseline;gap:16px;padding:20px 28px 6px;flex-wrap:wrap}
+h1{font-size:18px;font-weight:600;margin:0}
+.sub{color:var(--suave);font-size:12px}
+#punto{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--verde);margin-right:6px;vertical-align:middle}
+#punto.caido{background:var(--rojo)}
+main{display:grid;grid-template-columns:1fr 320px;gap:20px;padding:10px 28px 28px}
+@media (max-width:1000px){main{grid-template-columns:1fr}}
+#arbol{min-width:0}
+.fila{display:flex;align-items:stretch;transition:opacity .35s ease, transform .35s ease}
+.fila.entra{opacity:0;transform:translateX(-8px)} .fila.sale{opacity:0}
+.guia{width:26px;flex:none;position:relative}
+.guia.v::before{content:"";position:absolute;left:12px;top:0;bottom:0;border-left:2px solid var(--linea)}
+.guia.t::before,.guia.l::before{content:"";position:absolute;left:12px;top:0;border-left:2px solid var(--linea)}
+.guia.t::before{bottom:0} .guia.l::before{height:24px}
+.guia.t::after,.guia.l::after{content:"";position:absolute;left:12px;top:24px;width:14px;border-top:2px solid var(--linea)}
+.nodo{flex:1;min-width:0;margin:5px 0;background:var(--panel);border:1px solid var(--borde);border-left:4px solid var(--c);
+border-radius:10px;padding:8px 12px;cursor:pointer;transition:box-shadow .3s, opacity .3s}
+.nodo:hover{border-color:var(--linea);border-left-color:var(--c)}
+.nodo.cambio{box-shadow:0 0 0 2px var(--c)}
+.nodo.reciente{opacity:.45;border-style:dashed;border-left-style:solid}
+.nodo.pc{background:transparent;border:none;padding:4px 0;cursor:default}
+.cab{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ico{width:22px;height:22px;flex:none;color:var(--f,var(--c))}
+.tit{font-weight:600;font-size:15px}
+.nodo:not(.pc) .tit{cursor:copy;border-radius:4px;padding:0 3px;margin-left:-3px}
+.nodo:not(.pc) .tit:hover{background:var(--panel2)}
+
+.etq{font-size:11px;padding:1px 7px;border-radius:9px;background:var(--panel2);color:var(--suave);border:1px solid var(--borde);white-space:nowrap}
+.etq.c{color:var(--c);border-color:color-mix(in srgb,var(--c) 45%,transparent);background:color-mix(in srgb,var(--c) 12%,transparent)}
+.etq.f{color:var(--f);border-color:color-mix(in srgb,var(--f) 45%,transparent);background:color-mix(in srgb,var(--f) 12%,transparent)}
+.ref b{font-size:13px;margin:0 1px 0 6px}
+.idioma{margin-left:auto;display:inline-flex;gap:2px}
+.idioma button{font:inherit;font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
+.idioma button.on{background:var(--texto);color:var(--fondo);border-color:var(--texto)}
+.etq.uso{color:var(--rojo);border-color:color-mix(in srgb,var(--rojo) 45%,transparent)}
+.etq.av{color:var(--aviso);border-color:color-mix(in srgb,var(--aviso) 45%,transparent)}
+.alim{font-size:11px;color:var(--suave);display:inline-flex;align-items:center;gap:4px}
+.alim button{font:inherit;font-size:11px;padding:1px 8px;border-radius:9px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
+.alim button:hover{border-color:var(--linea);color:var(--texto)}
+.alim button.on{color:var(--fondo);background:var(--texto);border-color:var(--texto)}
+.mover{display:inline-flex;gap:2px}
+.mover button{font-size:10px;line-height:1;padding:3px 5px;border-radius:5px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
+.mover button:hover{color:var(--texto);border-color:var(--linea)}
+.nombre{margin-top:8px;font-size:12px;color:var(--suave);display:flex;gap:6px;align-items:center}
+.nombre input{font:inherit;font-size:12px;padding:3px 8px;border-radius:6px;border:1px solid var(--borde);background:var(--panel2);color:var(--texto);width:220px}
+.nombre button{font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid var(--borde);background:var(--panel2);color:var(--texto);cursor:pointer}
+.tty{font:600 12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--f,var(--c));margin-left:auto}
+.det{display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--borde)}
+.nodo.abierto .det{display:block}
+dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font-size:12px}
+dt{color:var(--suave)} dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
+.nota{margin-top:6px;font-size:12px;color:var(--suave);font-style:italic}
+aside{background:var(--panel);border:1px solid var(--borde);border-radius:10px;padding:14px 16px;align-self:start;max-height:calc(100vh - 110px);overflow:auto}
+aside h2{font-size:12px;font-weight:600;margin:0 0 10px;color:var(--suave);text-transform:uppercase;letter-spacing:.6px}
+.ev{display:grid;grid-template-columns:60px 12px 1fr;gap:6px;font-size:12px;padding:4px 0;border-bottom:1px solid var(--borde)}
+.ev time{color:var(--suave);font-family:ui-monospace,monospace}
+.ev.alta b{color:var(--verde)} .ev.baja b{color:var(--rojo)} .ev.inicio b{color:var(--suave)}
+#vacio{color:var(--suave);padding:8px 0 0 30px;font-size:13px}
+.copiar{font:inherit;font-size:11px;padding:1px 8px;border-radius:9px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
+.copiar:hover{border-color:var(--linea);color:var(--texto)}
+dd{cursor:copy;border-radius:4px} dd:hover{background:var(--panel2);color:var(--c)}
+#copiado{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--texto);color:var(--fondo);font-size:12px;padding:6px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#copiado.ver{opacity:1}
+.nombre{position:relative}
+.sug{position:absolute;left:52px;top:100%;z-index:20;margin-top:2px;min-width:220px;max-height:190px;overflow:auto;background:var(--panel);border:1px solid var(--linea);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.sug div{padding:4px 10px;font-size:12px;cursor:pointer;color:var(--texto)}
+.sug div.sel,.sug div:hover{background:var(--panel2);color:var(--c)}
+</style></head><body>
+<header><h1 id="titulo"></h1><span class="sub"><span id="punto"></span><span id="txt"></span></span>
+<span class="idioma"><button data-l="es">ES</button><button data-l="en">EN</button></span>
+<span class="sub" id="ayuda"></span><span class="sub ref" id="ref"></span></header>
+<div id="copiado"></div>
+<main><section id="arbol"></section><aside><h2 id="thist"></h2><div id="hist"></div></aside></main>
+<script>
+const A=document.getElementById('arbol'),H=document.getElementById('hist');
+// Page language: Spanish texts are the keys; EN holds the English version.
+const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting…','Historial':'History',
+ 'De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo':
+ 'From the PC outwards · click the name to copy it · click the rest of the card for details · click a value to copy it',
+ 'Conector':'Connector','vacío':'empty','en uso':'in use','Hub nivel':'Hub level','Puerto':'Port',
+ 'en vivo · solo lectura, no abre los puertos':'live · read-only, never opens the ports','sin conexión con web.py':'no connection with web.py',
+ 'hub':'hub','puerto serie':'serial port','mouse':'mouse','teclado':'keyboard','entrada (HID)':'input (HID)','almacenamiento':'storage','red':'network',
+ 'conector':'connector','cámara':'camera','audio':'audio','inalámbrico':'wireless','otro':'other',
+ 'subir':'move up','bajar':'move down','USB-C (lo informa la PC)':'USB-C (reported by the PC)','La PC no informa la forma del conector: elegila vos':'The PC does not report the connector shape: choose it',
+ 'forma':'shape','corriente':'current','puertos en Linux':'Linux ports','tipo de conexión':'connection type','velocidad máxima del controlador':'controller max speed',
+ 'nombre':'name','guardar':'save','p. ej. izquierdo, derecho atrás':'e.g. left, right back',
+ 'La velocidad real del conector la da el fabricante de la PC; el controlador puede llegar a más.':'The real speed of the connector comes from the PC maker; the controller may support more.',
+ 'unidad':'unit','alimentación':'power','externa':'external','De dónde toma energía este hub (lo anotás vos; el hub ':'Where this hub takes power from (you note it; the hub ',
+ 'declara tener fuente propia':'declares its own power supply','declara tomarla del USB':'declares it takes it from USB',
+ 'lo conectado pide':'devices below draw','y un puerto USB 2.0 da 500 mA':'and a USB 2.0 port gives 500 mA',
+ 'desconectado':'unplugged','Linux no sabe si este conector es externo':'Linux does not know if this connector is external','conector ?':'connector ?',
+ 'nombre del sistema':'system name','puerto':'port','ruta USB':'USB path','(conector de la PC)':'(PC connector)','fabricante':'manufacturer','producto':'product',
+ 'serie':'serial','consumo declarado':'declared power','el hub declara':'hub declares','fuente propia (no confiable)':'own power supply (not trusted)','toma energía del USB':'takes power from USB',
+ 'pide lo conectado debajo':'drawn by devices below','Copia el nombre y todos los datos':'Copies the name and every detail','copiar':'copy',
+ 'Se reconoce por su serie: el nombre la sigue a cualquier conector.':'Recognized by its serial number: the name follows it to any connector.',
+ 'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.':'No unique serial: the name stays with this model at this location. If you move it, name it again.',
+ 'Vacío = nombre del sistema.':'Empty = system name.','adaptador':'adapter','serie sin familia':'serial, unknown family',
+ 'copiado':'copied','(y sus datos)':'(with its details)','no se pudo copiar':'could not copy','nombre guardado':'name saved','no se pudo guardar':'could not save',
+ 'Esta PC':'This PC','externos':'external','No hay nada conectado en los USB de la PC.':'Nothing is plugged into the PC\'s USB ports.',
+ 'dispositivos externos':'external devices','nota':'note',
+ 'STM32 en modo carga (HID de WeAct)':'STM32 in bootloader mode (WeAct HID)','STM32 en modo carga (DFU)':'STM32 in bootloader mode (DFU)','RP2040 en modo carga (BOOTSEL)':'RP2040 in bootloader mode (BOOTSEL)'};
+let IDIOMA='es';
+try{IDIOMA=localStorage.getItem('usbmap_idioma')||((navigator.language||'').toLowerCase().startsWith('es')?'es':'en')}catch(e){IDIOMA=(navigator.language||'').toLowerCase().startsWith('es')?'es':'en'}
+const T=s=>IDIOMA==='en'&&EN[s]!==undefined?EN[s]:s;
+// Header, legend and language buttons, in the current language.
+function cabecera(){
+ document.documentElement.lang=IDIOMA;document.title=T('Mapa USB del banco');
+ titulo.textContent=T('Mapa USB del banco');thist.textContent=T('Historial');
+ ayuda.textContent=T('De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo');
+ const b=v=>`<b style="color:var(--${v})">■</b>`;
+ ref.innerHTML=`${T('Conector')} ${b('libre')}${T('vacío')} ${b('ocupado')}${T('en uso')} · ${T('Hub nivel')} ${[1,2,3,4,5].map(n=>b('h'+n)+n).join(' ')} · ${T('Puerto')} ${[1,2,3,4,5,6,7].map(n=>b('p'+n)+n).join(' ')}`;
+ document.querySelectorAll('.idioma button').forEach(x=>x.classList.toggle('on',x.dataset.l===IDIOMA));
+ if(!txt.textContent||txt.dataset.e==='')txt.textContent=T('conectando…')}
+document.querySelectorAll('.idioma button').forEach(x=>x.onclick=()=>{IDIOMA=x.dataset.l;try{localStorage.setItem('usbmap_idioma',IDIOMA)}catch(e){}
+ txt.textContent=T(txt.dataset.e||'conectando…');firmas.clear();cabecera();if(ultimaFoto.historial)pintar(ultimaFoto,[])});
+const filas=new Map(), firmas=new Map(), abiertos=new Set();
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ICO={
+ pc:'<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
+ hub:'<circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v10M12 12H5v5M12 12h7v5"/>',
+ serie:'<rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/>',
+ mouse:'<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v6"/>',
+ teclado:'<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M7 14h10"/>',
+ almacenamiento:'<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 14h16M8 17h0"/>',
+ conector:'<path d="M8 3h8v6H8zM6 9h12v4a6 6 0 0 1-12 0zM12 19v2"/>',
+ red:'<rect x="3" y="8" width="18" height="10" rx="1.5"/><path d="M7 8V5h10v3M7 13h0M11 13h0M15 13h0"/>',
+ otro:'<circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16h0"/>'
+};
+// SVG icon for the device type.
+function icono(t){const p=ICO[t]||(t==='hid'||t==='inalámbrico'?ICO.mouse:ICO.otro);
+ return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`}
+// Link speed as text ("USB 2.0 · 480 Mb/s").
+function vel(s){const v=+s;if(!v)return'';if(v<=1.5)return'USB 1.1 · 1,5 Mb/s';if(v<=12)return'USB 1.1 · 12 Mb/s';if(v<=480)return'USB 2.0 · 480 Mb/s';return'USB 3 · '+(v/1000)+' Gb/s'}
+const NOMBRE_TIPO={hub:'hub',serie:'puerto serie',mouse:'mouse',teclado:'teclado',hid:'entrada (HID)',almacenamiento:'almacenamiento',red:'red',conector:'conector','cámara':'cámara',audio:'audio','inalámbrico':'inalámbrico',otro:'otro'};
+const TIPO=t=>T(NOMBRE_TIPO[t]||t);
+// Sends what is noted on the page to web.py. The X-Usbmap header keeps other sites from doing it.
+function post(url,obj){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Usbmap':'1'},body:JSON.stringify(obj)})}
+// Card of a PC connector: shape, order, name and maximum speed.
+function cuerpoConector(d){
+ const clave=d.ruta.slice(4), num=clave.replace(/^usb(\d+)-port/,'$1.');
+ const tit=d.nombre||(T('Conector')+' '+clave.replace('usb','').replace('-port','-'));
+ const mover=`<span class="mover"><button data-m="-1" title="${T('subir')}">▲</button><button data-m="1" title="${T('bajar')}">▼</button></span>`;
+ const forma=d.forma_auto?mover+`<span class="etq c">${T('USB-C (lo informa la PC)')}</span>`:
+  mover+`<span class="alim" title="${T('La PC no informa la forma del conector: elegila vos')}">${T('forma')} <button data-f="A" class="${d.forma==='A'?'on':''}">USB-A</button><button data-f="C" class="${d.forma==='C'?'on':''}">USB-C</button></span>`;
+ const et=[forma,`<span class="etq">${d.usb3?'USB 2.0 + USB 3':'USB 2.0'}</span>`];
+ if(d.typec_modo)et.push(`<span class="etq">${T('corriente')}: ${esc(d.typec_modo)}</span>`);
+ if(!d.ocupado)et.push(`<span class="etq">${T('vacío')}</span>`);
+ const dl=[[T('puertos en Linux'),d.puertos.join(' + ')],[T('tipo de conexión'),d.tipo_conexion],[T('velocidad máxima del controlador'),d.velocidad_max>=1000?(d.velocidad_max/1000)+' Gb/s':d.velocidad_max+' Mb/s']];
+ return `<div class="cab">${icono('conector')}<span class="tit">${esc(tit)}</span>${et.join('')}</div>
+  <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
+  <div class="nombre">${T('nombre')} <input maxlength="40" placeholder="${T('p. ej. izquierdo, derecho atrás')}" value="${esc(d.nombre)}"><button>${T('guardar')}</button></div>
+  <div class="nota">${T('La velocidad real del conector la da el fabricante de la PC; el controlador puede llegar a más.')}</div></div>`;
+}
+// Current label: name + where it is plugged in (1-4.4.4 -> 1444). Not stored: it changes if the device moves.
+function lugar(d){const p=String(d.ruta_usb||d.ruta).split(/[-.]/);return p.some(x=>x.length>1)?p.join('.'):p.join('')}
+// Card of a device: title, tags, serial port, details and name field.
+function cuerpo(d){
+ if(d.tipo==='conector')return cuerpoConector(d);
+ const tit=d.nombre||d.nombre_sistema||d.producto||d.chip||d.vidpid;
+ const et=[];
+ if(d.unidad)et.push(`<span class="etq c">${T('unidad')} ${esc(d.unidad)}</span>`);
+ et.push(`<span class="etq">${esc(TIPO(d.tipo))}</span>`);
+ if(FAMILIAS.includes(d.familia))et.push(`<span class="etq f">${esc(T(NOMBRE_FAMILIA[d.familia]))}</span>`);
+ if(d.chip&&d.chip!==tit)et.push(`<span class="etq">${esc(T(d.chip))}</span>`);
+ if(d.velocidad)et.push(`<span class="etq">${esc(vel(d.velocidad))}</span>`);
+ if(d.tipo==='hub'&&!d.reciente)et.push(`<span class="alim" title="${T('De dónde toma energía este hub (lo anotás vos; el hub ')}${T(d.autoalimentado?'declara tener fuente propia':'declara tomarla del USB')})">${T('alimentación')}
+   <button data-v="pc" class="${d.alimentacion==='pc'?'on':''}">PC</button><button data-v="externa" class="${d.alimentacion==='externa'?'on':''}">${T('externa')}</button></span>`);
+ if(d.uso&&d.uso.length)et.push(`<span class="etq uso">${T('en uso')}: ${esc(d.uso.map(u=>u.comando).join(', '))}</span>`);
+ if(d.aviso)et.push(`<span class="etq av">${esc(T('lo conectado pide')+' '+d.consumo_debajo+' mA '+T('y un puerto USB 2.0 da 500 mA'))}</span>`);
+ if(d.desde)et.push(`<span class="etq">${T('desconectado')} ${esc(d.desde)}</span>`);
+ if(d.removable==='unknown'&&d.padre==='pc')et.push(`<span class="etq" title="${T('Linux no sabe si este conector es externo')}">${T('conector ?')}</span>`);
+ const tty=d.ttys&&d.ttys.length?`<span class="tty">${d.ttys.map(t=>'/dev/'+esc(t)).join(' ')}</span>`:'';
+ const dl=[[T('nombre del sistema'),d.nombre&&d.nombre!==d.nombre_sistema?d.nombre_sistema:''],
+  [T('puerto'),(d.ttys||[]).map(t=>'/dev/'+t).join(' ')],[T('unidad'),d.unidad],
+  [T('ruta USB'),(d.ruta_usb||d.ruta)+(d.conector?' '+T('(conector de la PC)'):'')],['VID:PID',d.vidpid],[T('fabricante'),d.fabricante],[T('producto'),d.producto],
+  [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
+  [T('en uso'),(d.uso||[]).map(u=>u.tty+': '+u.comando+' (pid '+u.pid+')').join(', ')]].filter(x=>x[1]);
+ return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(tit)}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
+  <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>${d.nota?`<div class="nota">${esc(d.nota)}</div>`:''}
+  ${d.reciente?'':`<div class="nombre">${T('nombre')} <input maxlength="40" autocomplete="off" placeholder="${esc(d.nombre_sistema)}" value="${esc(d.nombre_usuario)}"><button>${T('guardar')}</button></div>
+  <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
+}
+// Orders the list as a tree (parent before children) and computes the tree guide lines.
+function orden(lista){
+ const hijos=new Map();lista.forEach(d=>{const p=hijos.get(d.padre)||[];p.push(d);hijos.set(d.padre,p)});
+ for(const v of hijos.values())v.sort((a,b)=>((a.orden??0)-(b.orden??0))||a.ruta.localeCompare(b.ruta,undefined,{numeric:true}));
+ const out=[];
+ (function rec(p,guias){const h=hijos.get(p)||[];h.forEach((d,i)=>{const ult=i===h.length-1;out.push({d,guias:[...guias,ult?'l':'t']});rec(d.ruta,[...guias,ult?'':'v'])})})('pc',[]);
+ return out;
+}
+const FAMILIAS=['avr','esp','stm32','rp2040','adaptador','serie'];
+const NOMBRE_FAMILIA={avr:'AVR',esp:'ESP',stm32:'STM32',rp2040:'RP2040',adaptador:'adaptador',serie:'serie sin familia'};
+// Border color follows the wiring. PC connector: empty or in use. Hub: by level (1 = plugged into the PC).
+// Everything else: by the port number it is plugged into (1 to 7; hubs with more ports start over).
+function color(d){
+ const r=String(d.ruta_usb||d.ruta);
+ if(d.tipo==='conector')return d.ocupado?'ocupado':'libre';
+ if(d.tipo==='hub')return 'h'+Math.min((r.split('.').length),5);
+ const n=+r.split(/[-.]/).pop()||1;return 'p'+(((n-1)%7)+1)}
+// Family that colors the icon and the tag (empty for hubs and connectors).
+function familia(d){return FAMILIAS.includes(d.familia)?d.familia:(d.tipo==='hub'||d.tipo==='conector'?'':'otro')}
+let ultimaFoto={dispositivos:[]};
+// Own suggestion list for the name field (works in any browser).
+function sugerencias(inp,guardar){
+ let caja=null,sel=-1,items=[];
+ const cerrar=()=>{if(caja){caja.remove();caja=null}sel=-1};
+ const marcar=()=>{if(caja)[...caja.children].forEach((x,i)=>x.classList.toggle('sel',i===sel))};
+ const elegir=t=>{inp.value=t;cerrar();inp.focus()};
+ const abrir=()=>{
+  const q=inp.value.trim().toLowerCase();
+  items=(ultimaFoto.nombres_usados||[]).filter(n=>n.toLowerCase().includes(q)&&n!==inp.value).slice(0,12);
+  cerrar(); if(!items.length)return;
+  caja=document.createElement('div');caja.className='sug';
+  items.forEach(t=>{const o=document.createElement('div');o.textContent=t;
+   o.onmousedown=e=>{e.preventDefault();e.stopPropagation();elegir(t)};caja.appendChild(o)});
+  inp.parentNode.appendChild(caja)};
+ inp.addEventListener('input',abrir);inp.addEventListener('focus',abrir);
+ inp.addEventListener('blur',()=>setTimeout(cerrar,120));
+ inp.onkeydown=e=>{
+  if(caja&&e.key==='ArrowDown'){e.preventDefault();sel=Math.min(sel+1,items.length-1);marcar();return}
+  if(caja&&e.key==='ArrowUp'){e.preventDefault();sel=Math.max(sel-1,0);marcar();return}
+  if(e.key==='Escape'){cerrar();return}
+  if(e.key==='Enter'){if(caja&&sel>=0){e.preventDefault();elegir(items[sel]);return}cerrar();guardar(e)}};
+}
+const C=document.getElementById('copiado');let tC;
+// Short notice at the bottom of the screen (e.g. "copiado: …").
+function avisar(t){C.textContent=t;C.classList.add('ver');clearTimeout(tC);tC=setTimeout(()=>C.classList.remove('ver'),1400)}
+// Copies text to the clipboard; falls back to the old method if the browser refuses.
+function copiar(t){
+ const ok=()=>avisar(T('copiado')+': '+t.split('\n')[0]+(t.includes('\n')?' '+T('(y sus datos)'):''));
+ if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(ok,()=>viejo(t,ok))}else viejo(t,ok)}
+// Copies through a hidden text field (for browsers without clipboard access).
+function viejo(t,ok){const a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';
+ document.body.appendChild(a);a.select();try{document.execCommand('copy')?ok():avisar(T('no se pudo copiar'))}catch(e){avisar(T('no se pudo copiar'))}a.remove()}
+// Draws the received snapshot. Only redraws the cards that changed, so nothing flickers.
+function pintar(foto,eventos){
+ ultimaFoto=foto;
+
+ const lista=foto.dispositivos.concat(foto.recientes.map(r=>Object.assign({},r,{reciente:true})));
+ const ruta=new Set(lista.map(d=>d.ruta));
+ const plan=[{d:{ruta:'pc',tipo:'pc'},guias:[]}].concat(orden(lista));
+ const nuevos=new Set((eventos||[]).filter(e=>e.tipo==='alta').map(e=>e.ruta));
+ const cambiados=new Set((eventos||[]).filter(e=>e.tipo==='cambio').map(e=>e.ruta));
+ let pos=0;
+ plan.forEach(({d,guias})=>{
+  let f=filas.get(d.ruta);
+  const firma=JSON.stringify([d,guias,d.tipo==='pc'?foto.dispositivos.length:0]);
+  if(!f){f=document.createElement('div');f.className='fila'+(nuevos.has(d.ruta)?' entra':'');filas.set(d.ruta,f);
+   if(nuevos.has(d.ruta))requestAnimationFrame(()=>requestAnimationFrame(()=>f.classList.remove('entra')))}
+  if(firmas.get(d.ruta)!==firma&&!f.contains(document.activeElement)){
+   firmas.set(d.ruta,firma);
+   if(d.tipo==='pc'){f.innerHTML=`<div class="nodo pc" style="--c:var(--pc)"><div class="cab">${icono('pc')}<span class="tit">${T('Esta PC')}</span><span class="etq">${foto.dispositivos.filter(x=>x.tipo!=='conector').length} ${T('externos')}</span></div></div>`}
+   else{f.innerHTML=guias.map(g=>`<div class="guia ${g}"></div>`).join('')+`<div class="nodo${d.reciente?' reciente':''}${abiertos.has(d.ruta)?' abierto':''}" style="--c:var(--${color(d)})${familia(d)?`;--f:var(--${familia(d)})`:''}">${cuerpo(d)}</div>`;
+    f.querySelectorAll('.alim button[data-v]').forEach(b=>b.onclick=e=>{e.stopPropagation();
+      post('/alimentacion',{ruta:d.ruta,valor:b.classList.contains('on')?'':b.dataset.v})});
+    f.querySelectorAll('.alim button[data-f]').forEach(b=>b.onclick=e=>{e.stopPropagation();
+      post('/conector',{clave:d.ruta.slice(4),forma:b.classList.contains('on')?'':b.dataset.f})});
+    f.querySelectorAll('.mover button').forEach(b=>b.onclick=e=>{e.stopPropagation();
+      const cs=ultimaFoto.dispositivos.filter(x=>x.tipo==='conector').sort((a,b)=>a.orden-b.orden).map(x=>x.ruta.slice(4));
+      const i=cs.indexOf(d.ruta.slice(4)),j=i+(+b.dataset.m);if(j<0||j>=cs.length)return;[cs[i],cs[j]]=[cs[j],cs[i]];post('/orden',{lista:cs})});
+    const ni=f.querySelector('.nombre input'),nb=f.querySelector('.nombre button');
+    if(ni){ni.onclick=e=>e.stopPropagation();const g=e=>{e.stopPropagation();
+      d.tipo==='conector'?post('/conector',{clave:d.ruta.slice(4),nombre:ni.value}):post('/nombre',{ruta:d.ruta,nombre:ni.value}).then(r=>avisar(T(r.ok?'nombre guardado':'no se pudo guardar')))};
+      nb.onclick=g;if(d.tipo==='conector')ni.onkeydown=e=>{if(e.key==='Enter')g(e)};else sugerencias(ni,g)}
+    f.querySelectorAll('dd').forEach(x=>x.onclick=e=>{e.stopPropagation();copiar(x.textContent)});
+    const tt=f.querySelector('.tit');if(tt)tt.onclick=e=>{e.stopPropagation();copiar(tt.textContent)};
+    const cb=f.querySelector('.copiar');
+    if(cb)cb.onclick=e=>{e.stopPropagation();const n=f.querySelector('.nodo');
+      copiar(n.querySelector('.tit').textContent+'\n'+[...n.querySelectorAll('dt')].map(t=>t.textContent+': '+t.nextElementSibling.textContent).join('\n')+(d.nota?'\n'+T('nota')+': '+d.nota:''))};
+    f.querySelector('.nodo').onclick=e=>{e.currentTarget.classList.toggle('abierto');e.currentTarget.classList.contains('abierto')?abiertos.add(d.ruta):abiertos.delete(d.ruta)};
+    if(cambiados.has(d.ruta)){const n=f.querySelector('.nodo');n.classList.add('cambio');setTimeout(()=>n.classList.remove('cambio'),900)}}
+  }
+  if(A.children[pos]!==f)A.insertBefore(f,A.children[pos]||null);
+  pos++;
+ });
+ for(const [r,f] of filas){if(r!=='pc'&&!ruta.has(r)){filas.delete(r);firmas.delete(r);f.classList.add('sale');setTimeout(()=>f.remove(),350)}}
+ let v=document.getElementById('vacio');
+ if(!foto.dispositivos.length&&!foto.recientes.length){if(!v){v=document.createElement('div');v.id='vacio';}v.textContent=T('No hay nada conectado en los USB de la PC.');A.appendChild(v)}else if(v)v.remove();
+ H.innerHTML=foto.historial.slice().reverse().map(h=>`<div class="ev ${h[1]}"><time>${esc(h[0])}</time><b>${h[1]==='alta'?'+':h[1]==='baja'?'−':'·'}</b><span>${esc(h[1]==='inicio'?h[2].replace('dispositivos externos',T('dispositivos externos')):h[2])}</span></div>`).join('');
+}
+const es=new EventSource('/eventos');
+es.onopen=()=>{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e)};
+es.onerror=()=>{punto.className='caido';txt.dataset.e='sin conexión con web.py';txt.textContent=T(txt.dataset.e)};
+cabecera();
+es.onmessage=m=>{const f=JSON.parse(m.data);pintar(f,f.eventos)};
+</script></body></html>"""
+
+
+def main():
+    """Reads the options, starts the watcher in the background and the server on 127.0.0.1."""
+    ap = argparse.ArgumentParser(description="Mapa USB de la PC para afuera (solo lectura)")
+    ap.add_argument("--puerto", type=int, default=8766)
+    ap.add_argument("--periodo", type=float, default=0.5)
+    ap.add_argument("--sin-navegador", action="store_true")
+    ap.add_argument("--raiz", default="/", help=argparse.SUPPRESS)
+    a = ap.parse_args()
+    nucleo.RAIZ = a.raiz
+    estado = Estado()
+    threading.Thread(target=estado.bucle, args=(a.periodo,), daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", a.puerto), manejador(estado))
+    srv.daemon_threads = True
+    url = "http://127.0.0.1:%d" % a.puerto
+    print("Mapa USB: %s  (Ctrl+C para salir)" % url)
+    if not a.sin_navegador:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
