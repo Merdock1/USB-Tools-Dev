@@ -5,7 +5,7 @@
 Shows what is plugged into the PC's USB ports as a tree: connector → hub → device.
 Internal devices of the laptop (webcam, Bluetooth, internal hubs) are not shown.
 
-Linux and Python 3 (standard library only). **Read-only:** it never opens a serial port, so it never
+Linux or Windows, and Python 3 (standard library only). **Read-only:** it never opens a serial port, so it never
 resets a board. The web page listens only on `127.0.0.1` (not reachable from the network).
 
 The web page is available in **English and Spanish**: ES / EN buttons at the top right (it remembers your choice; the first time it follows the browser language). The terminal view is in Spanish.
@@ -68,7 +68,18 @@ same file the web page uses, so they show up on both at once.
   the details but not trusted: many cheap hubs declare it without having one. If a hub powered by the
   PC has devices below it declaring more than 500 mA in total, a warning appears. The PC does not
   measure real voltage or current: it has no per-port sensors.
-- Link speed, and which program has each serial port open ("en uso").
+- Two speeds for each device and hub, always apart: **max** (what the device can do, with its
+  generation: USB 1.1 12 Mb/s, USB 2.0 480 Mb/s, USB 3 Gen 1 5 Gb/s, Gen 2 10 Gb/s, Gen 2x2 20 Gb/s)
+  and **now** (the speed it works at on this PC, on that port, with that cable and hub). When "now" is
+  lower it is shown in amber: it works slower than it can. When the max cannot be known it says
+  "sin dato" (unknown); it is never copied from the current speed. "10 Gb/s or more": the system says
+  SuperSpeedPlus but not whether it is Gen 2 or Gen 2x2.
+  - Windows: the hub reports both (flags of `IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2`).
+  - Linux: now is `speed`; max comes from `bos_descriptors` (kernels from 2024 on: the copy of the BOS
+    descriptor the kernel already read; nothing is sent to the device).
+  - Not USB 3: a 1.5 Mb/s device is always low speed; bcdUSB below 2.00 is USB 1.1 (12 Mb/s); a USB 2.0
+    device at 12 Mb/s on a port that does 480 is a 12 Mb/s device (the high-speed handshake is mandatory).
+- Which program has each serial port open ("en uso").
 - Unplugged devices stay greyed out for 5 minutes, with the time. History of plug and unplug events.
 - Details of a device: USB path (the physical connector; it does not change between reboots), VID:PID,
   manufacturer, product, masked serial number (last 4 characters), drivers, declared power, by-id.
@@ -91,6 +102,21 @@ and the controller's maximum speed. The **shape** (USB-A or USB-C) is only repor
 This is stored in `banco.local.json` **per machine** (vendor and model), so the same program works on
 another PC without mixing data. The connector's real speed comes from the PC maker: the controller may
 support more.
+
+## On Windows
+
+The same program works on Windows 10/11: `python usbmap\web.py` or `python usbmap\consola.py`.
+It asks Windows directly (`windows.py`, through `cfgmgr32.dll`). Differences with Linux:
+
+- Serial ports show as `COM3`, `COM7`… instead of `/dev/ttyUSB0`.
+- Paths follow the same style (`1-4.2`): USB controllers are numbered 1, 2, 3… and the numbers after
+  the dash are the ports Windows reports.
+- Speeds (max and now) of each device and the PC connectors (empty ones too, USB-C when Windows says so) are asked
+  to the hubs, like the "USB View" tool of Windows: only the hub is opened, never the device.
+  The controller's maximum speed and the power each device asks for are not shown yet, nor who is
+  using a COM port.
+- A USB 3 hub is two hubs inside (USB 3 half and USB 2 half): it is shown as one, on Linux too.
+- The PC is identified by its Windows name (`COMPUTERNAME`).
 
 ## How it decides what is external
 
@@ -130,7 +156,8 @@ live in the board profile (stage 3).
 
 | File | What it does |
 |---|---|
-| `nucleo.py` | Reads `/sys`, builds the tree and computes the changes (shared by both views) |
+| `windows.py` | Reads the USB tree on Windows (used by `nucleo.py`) |
+| `nucleo.py` | Reads `/sys` (or Windows through `windows.py`), builds the tree and computes the changes (shared by both views) |
 | `web.py` | Local server and web page |
 | `consola.py` | Terminal view: only rewrites the lines that change |
 | `alias.json` | List of hidden devices |

@@ -29,7 +29,8 @@ It is a standalone project: it does not depend on any other project.
 
 ## Requirements
 
-Linux and Python 3 (standard library only). No external packages, no Electron.
+Linux or Windows 10/11, and Python 3 (standard library only). No external packages, no Electron.
+On Windows, write `python` instead of `python3` and `\` instead of `/` in the commands.
 
 ## Quick start
 

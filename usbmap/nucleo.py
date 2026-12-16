@@ -1,14 +1,21 @@
 """
-nucleo.py -- reads the Linux USB tree (/sys/bus/usb/devices) and builds the view
-"from the PC outwards" shared by the web page (web.py) and the terminal view (consola.py).
+nucleo.py -- reads the USB tree and builds the view "from the PC outwards" shared by the web page
+(web.py) and the terminal view (consola.py).
 
-It only reads /sys, /dev/serial/by-id and /proc. It never opens a serial port.
+Linux: reads /sys/bus/usb/devices, /dev/serial/by-id and /proc.
+Windows: asks Windows directly through windows.py (cfgmgr32, standard library only).
+It never opens a serial port.
 """
 import hashlib
 import json
 import os
 import re
+import sys
 import time
+
+ES_WINDOWS = os.name == "nt"
+if ES_WINDOWS:
+    import windows
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 RAIZ = "/"            # tests point this to a fake /sys tree
@@ -139,10 +146,13 @@ def tipo_de(d):
         return "hub"
     if d["ttys"]:
         return "serie"
-    if any(i["driver"] in REDES for i in d["interfaces"]):
+    if d.get("es_red") or any(i["driver"] in REDES for i in d["interfaces"]):
         return "red"
     for i in d["interfaces"]:
         if i["clase"] == "03":
+            # mouse receivers often report a keyboard interface first: the product name decides
+            if "mouse" in (d.get("producto") or "").lower():
+                return "mouse"
             return {"01": "teclado", "02": "mouse"}.get(i["protocolo"], "hid")
         if i["clase"] == "08":
             return "almacenamiento"
@@ -179,15 +189,37 @@ def coincide(regla, d):
     return bool(regla.get("vidpid") or regla.get("ruta") or regla.get("byid"))
 
 
+def sistema():
+    """"" if this system is supported; otherwise a message explaining why nothing can be shown."""
+    if ES_WINDOWS:
+        return ""
+    if sys.platform.startswith("linux"):
+        return "" if os.path.isdir(ruta("sys/bus/usb/devices")) else \
+            "Este Linux no publica /sys/bus/usb/devices (¿WSL o un contenedor?): no se pueden leer los USB."
+    return "Este sistema (%s) todavía no está soportado: funciona en Linux y en Windows." % sys.platform
+
+
 def escanear():
     """Returns {path: device} for every USB device (internal ones included)."""
-    base = ruta("sys/bus/usb/devices")
-    byid = mapa_byid()
-    uso = quien_lo_usa()
     alias = cargar_json("alias.json", "dispositivos")
     ocultar = cargar_json("alias.json", "ocultar")
     propios = cargar_banco().get("nombres", {})
+    if not isinstance(propios, dict):
+        propios = {}
     todos = {}
+    if ES_WINDOWS:
+        for n, d in windows.leer().items():
+            if not d.pop("listo") and not d["raiz"]:
+                continue    # still being set up by Windows: it will show on the next pass, complete
+            d["byid"] = []
+            todos[n] = completar(d, alias, ocultar, propios)
+        maximas(todos)
+        return todos
+    if not sys.platform.startswith("linux"):
+        return todos
+    base = ruta("sys/bus/usb/devices")
+    byid = mapa_byid()
+    uso = quien_lo_usa()
     try:
         nombres = os.listdir(base)
     except OSError:
@@ -210,52 +242,162 @@ def escanear():
             "serie": ("…" + serie[-4:]) if len(serie) > 4 else serie,
             "clase": leer(os.path.join(dd, "bDeviceClass")),
             "velocidad": leer(os.path.join(dd, "speed")),
+            "velocidad_mas": False,
+            "bcd": bcd_de(leer(os.path.join(dd, "version"))),
             "consumo": leer(os.path.join(dd, "bMaxPower")),
             "removable": leer(os.path.join(dd, "removable")) or "unknown",
             "autoalimentado": bool(int(leer(os.path.join(dd, "bmAttributes")) or "0", 16) & 0x40),
             "interfaces": interfaces(dd, n),
         }
+        d["capaz"], d["capaz_mas"] = capaz_linux(dd, d["bcd"], d["velocidad"])
+        d["puerto_hs"] = None    # Linux: comes from the speed of the parent (see maximas)
         d["ttys"] = sorted({t for i in d["interfaces"] for t in i["ttys"]})
         d["drivers"] = sorted({i["driver"] for i in d["interfaces"] if i["driver"]})
         d["byid_crudo"] = [byid[t] for t in d["ttys"] if t in byid]
         d["byid"] = [enmascarar(b, serie) for b in d["byid_crudo"]]
         d["uso"] = [{"tty": t, "pid": p, "comando": c} for t in d["ttys"] for p, c in uso.get(t, [])]
-        d["tipo"] = "raiz" if d["raiz"] else tipo_de(d)
-        d["chip"] = CHIPS.get(d["vidpid"], "")
-        if d["vidpid"] == "2e8a:0003" and not d["ttys"] and any(i["clase"] == "08" for i in d["interfaces"]):
-            d["chip"] = "RP2040 en modo carga (BOOTSEL)"
-        # How the device is recognized, to remember the name the owner gives it:
-        # by serial number if it has one (works on any connector); otherwise by model (VID:PID + product).
-        # Some chips report the same placeholder serial on every unit (Holtek: "0000", CP2102 on cheap
-        # boards: "0001"): it cannot tell units apart, so it is treated as "no serial".
-        # Real serials are longer (RP2040, Mega 16U2, FTDI: 8 characters or more).
-        unica = serie if len(serie) >= 6 and not re.fullmatch(r"(.)\1*", serie) else ""
-        d["clave"] = ("serie:" + unica) if unica else ("modelo:%s|%s" % (d["vidpid"], d["producto"]))
-        # Without a useful serial, the location (connector or hub port) is the only way to tell two identical boards apart
-        d["lugar"] = "" if unica else "lugar:%s|%s@%s" % (d["vidpid"], d["producto"], n)
-        d["huella"] = hashlib.sha1((d["clave"] if unica else d["lugar"]).encode()).hexdigest()[:12]   # does not reveal the serial
-        d["por_serie"] = bool(unica)
-        d["nombre_sistema"] = d["producto"] or d["fabricante"] or d["chip"] or d["vidpid"]
-        d["nombre"], d["unidad"], d["nota"] = "", "", ""
-        for r in alias:
-            if coincide(r, d):
-                d["nombre"], d["unidad"], d["nota"] = r.get("nombre", ""), str(r.get("unidad", "")), r.get("nota", "")
-                break
-        if not isinstance(propios, dict):
-            propios = {}
-        # Without a useful serial, only the name given at this location counts. Names saved earlier "per model"
-        # are ignored: they would give one board's name to an identical one (happened with the ESP8266 and the DevKit V1).
-        d["nombre_usuario"] = propios.get(d["clave"] if unica else d["lugar"], "")
-        if d["nombre_usuario"]:
-            d["nombre"] = d["nombre_usuario"]
-        d["oculto"] = any(coincide(r, d) for r in ocultar)
-        fam = familia(" ".join([d["nombre"], d["chip"], d["producto"]]))
-        if d["tipo"] == "serie":
-            d["familia"] = fam if fam != "otro" else "serie"   # serial port of unknown family (e.g. a CP2102)
-        else:
-            d["familia"] = fam if (d["chip"] and fam != "otro") else d["tipo"]
-        todos[n] = d
+        todos[n] = completar(d, alias, ocultar, propios)
+    maximas(todos)
     return todos
+
+
+def bcd_de(texto):
+    """bcdUSB from Linux's "version" file (" 2.00", " 3.20") as a number: 0x0200, 0x0320; None if missing."""
+    m = re.match(r"^\s*(\d+)\.(\d)(\d)", texto or "")
+    return (int(m.group(1)) << 8) | (int(m.group(2)) << 4) | int(m.group(3)) if m else None
+
+
+def capaz_bos(bos):
+    """USB 3 capability from a BOS descriptor (bytes), as (capaz, capaz_mas) like windows.Hub.velocidad gives:
+    "no" when the BOS has no SuperSpeed capability, "5000" (SuperSpeed USB Device Capability, type 3,
+    wSpeedsSupported bit 3), or the top lane speed of the SuperSpeedPlus capability (type 0x0A).
+    The BOS tells the lane speed but not how many lanes the device can use (Linux takes that from
+    the port status), so 10 Gb/s per lane is "10 Gb/s or more" (Gen 2x2 is 20 Gb/s)."""
+    if len(bos) < 5 or bos[1] != 0x0F:
+        return "", False
+    total = min(int.from_bytes(bos[2:4], "little"), len(bos))
+    i, ss, ssp = bos[0], False, 0
+    while i + 3 <= total:
+        largo, tipo, cap = bos[i], bos[i + 1], bos[i + 2]
+        if largo < 3:
+            break
+        c = bos[i:i + largo]
+        if tipo == 0x10 and cap == 0x03 and len(c) >= 6:
+            ss = ss or bool(int.from_bytes(c[4:6], "little") & 0x8)
+        elif tipo == 0x10 and cap == 0x0A and len(c) >= 12:
+            ssac = int.from_bytes(c[4:8], "little") & 0x1F
+            for k in range(ssac + 1):
+                a = c[12 + 4 * k:16 + 4 * k]
+                if len(a) < 4:
+                    break
+                attr = int.from_bytes(a, "little")
+                lse, lp, lsm = (attr >> 4) & 0x3, (attr >> 14) & 0x3, attr >> 16
+                mbps = lsm * (10 ** (3 * lse)) / 1e6       # LSE: 0 b/s, 1 Kb/s, 2 Mb/s, 3 Gb/s
+                if lp == 1:                                # link protocol 1 = SuperSpeedPlus
+                    ssp = max(ssp, mbps)
+        i += largo
+    if ssp >= 10000:
+        return "10000", True
+    if ssp or ss:
+        return "5000", False
+    return "no", False
+
+
+def capaz_linux(dd, bcd, velocidad):
+    """USB 3 capability of a Linux device. Kernels from 2024 on publish "bos_descriptors": the copy of the BOS
+    descriptor the kernel already read when the device was plugged in (reading it sends nothing to the
+    device). The kernel does not ask for the BOS when bcdUSB is below 2.01, and a USB 3 device reports
+    bcdUSB 2.10 or more, so below 2.10 it is not USB 3."""
+    if bcd is not None and bcd < 0x0210:
+        return "no", False
+    try:
+        with open(os.path.join(dd, "bos_descriptors"), "rb") as f:
+            capaz, mas = capaz_bos(f.read())
+    except OSError:
+        capaz, mas = "", False
+    if not capaz:
+        # older kernel: working at USB 3 speed proves at least that speed
+        v = _num(velocidad)
+        return (velocidad, True) if v >= 5000 else ("", False)
+    return capaz, mas
+
+
+def _num(s):
+    """Speed text ("480", "5000", "1.5") as a number; 0 if empty."""
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def maximas(todos):
+    """Top speed of each device (its generation), kept apart from the speed it works at now:
+    velocidad_maxima ("" = unknown), velocidad_maxima_mas (it may reach more), lento (works slower than it can).
+    USB 3 devices: what Windows (V2 flags) or Linux (BOS) tells. Other devices: a low-speed device (1,5 Mb/s)
+    is always low speed; bcdUSB below 2.00 is USB 1.x (12 Mb/s at most); a USB 2.0 device that runs at
+    12 Mb/s on a port that does 480 is a full-speed device, because the high-speed handshake is
+    mandatory (USB 2.0 spec, 7.1.7.5). Anything else is unknown: never the speed it works at now."""
+    for n, d in todos.items():
+        d["velocidad_maxima"], d["velocidad_maxima_mas"], d["lento"] = "", False, False
+        if d["raiz"]:
+            continue
+        act, capaz, bcd = _num(d.get("velocidad")), d.get("capaz", ""), d.get("bcd")
+        if capaz and capaz != "no":
+            d["velocidad_maxima"], d["velocidad_maxima_mas"] = capaz, d.get("capaz_mas", False)
+            if act > _num(capaz):
+                d["velocidad_maxima"], d["velocidad_maxima_mas"] = d["velocidad"], d.get("velocidad_mas", False)
+        elif capaz == "no" or (bcd is not None and bcd < 0x0210):
+            hs = d.get("puerto_hs")
+            if hs is None:
+                p = todos.get(padre_de(n) or "")
+                hs = (_num(p.get("velocidad")) >= 480) if p and p.get("velocidad") else None
+            if act == 1.5 or act == 480:
+                d["velocidad_maxima"] = d["velocidad"]
+            elif act == 12 and ((bcd is not None and bcd < 0x0200) or hs):
+                d["velocidad_maxima"] = "12"
+        elif act >= 5000:
+            d["velocidad_maxima"], d["velocidad_maxima_mas"] = d["velocidad"], True
+        m = _num(d["velocidad_maxima"])
+        d["lento"] = bool(m and act and act < m)
+
+
+def completar(d, alias, ocultar, propios):
+    """Fields computed the same way on every system: type, chip, identity, names, family."""
+    n, serie = d["ruta"], d["serie_completa"]
+    d["serie"] = ("…" + serie[-4:]) if len(serie) > 4 else serie
+    d["tipo"] = "raiz" if d["raiz"] else tipo_de(d)
+    d["chip"] = CHIPS.get(d["vidpid"], "")
+    if d["vidpid"] == "2e8a:0003" and not d["ttys"] and any(i["clase"] == "08" for i in d["interfaces"]):
+        d["chip"] = "RP2040 en modo carga (BOOTSEL)"
+    # How the device is recognized, to remember the name the owner gives it:
+    # by serial number if it has one (works on any connector); otherwise by model (VID:PID + product).
+    # Some chips report the same placeholder serial on every unit (Holtek: "0000", CP2102 on cheap
+    # boards: "0001"): it cannot tell units apart, so it is treated as "no serial".
+    # Real serials are longer (RP2040, Mega 16U2, FTDI: 8 characters or more).
+    unica = serie if len(serie) >= 6 and not re.fullmatch(r"(.)\1*", serie) else ""
+    d["clave"] = ("serie:" + unica) if unica else ("modelo:%s|%s" % (d["vidpid"], d["producto"]))
+    # Without a useful serial, the location (connector or hub port) is the only way to tell two identical boards apart
+    d["lugar"] = "" if unica else "lugar:%s|%s@%s" % (d["vidpid"], d["producto"], n)
+    d["huella"] = hashlib.sha1((d["clave"] if unica else d["lugar"]).encode()).hexdigest()[:12]   # does not reveal the serial
+    d["por_serie"] = bool(unica)
+    d["nombre_sistema"] = d["producto"] or d["fabricante"] or d["chip"] or d["vidpid"]
+    d["nombre"], d["unidad"], d["nota"] = "", "", ""
+    for r in alias:
+        if coincide(r, d):
+            d["nombre"], d["unidad"], d["nota"] = r.get("nombre", ""), str(r.get("unidad", "")), r.get("nota", "")
+            break
+    # Without a useful serial, only the name given at this location counts. Names saved earlier "per model"
+    # are ignored: they would give one board's name to an identical one (happened with the ESP8266 and the DevKit V1).
+    d["nombre_usuario"] = propios.get(d["clave"] if unica else d["lugar"], "")
+    if d["nombre_usuario"]:
+        d["nombre"] = d["nombre_usuario"]
+    d["oculto"] = any(coincide(r, d) for r in ocultar)
+    fam = familia(" ".join([d["nombre"], d["chip"], d["producto"]]))
+    if d["tipo"] == "serie":
+        d["familia"] = fam if fam != "otro" else "serie"   # serial port of unknown family (e.g. a CP2102)
+    else:
+        d["familia"] = fam if (d["chip"] and fam != "otro") else d["tipo"]
+    return d
 
 
 BANCO = "banco.local.json"   # bench data noted by the owner (kept out of git)
@@ -295,13 +437,17 @@ def mA(texto):
 
 def maquina():
     """Identifies the PC (connector names are stored per machine)."""
+    if ES_WINDOWS:
+        return os.environ.get("COMPUTERNAME", "") or "esta PC"
     m = "%s %s" % (leer(ruta("sys/class/dmi/id/sys_vendor")), leer(ruta("sys/class/dmi/id/product_version")) or leer(ruta("sys/class/dmi/id/product_name")))
     return m.strip() or "esta PC"
 
 
-def conectores():
+def conectores(todos=None):
     """Physical connectors of the PC. Pairs each USB 2.0 port with its SuperSpeed peer.
     Returns {key: {...}} and {port: key} (e.g. "usb2-port2" -> "usb1-port2")."""
+    if ES_WINDOWS:
+        return windows.conectores(todos or {})
     base = ruta("sys/bus/usb/devices")
     puertos = {}
     try:
@@ -367,6 +513,49 @@ def padre_de(n):
     return n.rsplit(".", 1)[0] if "." in puerto else "usb" + bus
 
 
+def es_superspeed(d):
+    """True for the USB 3 half of a hub (SuperSpeed: 5000 Mb/s or more, or hub protocol 3)."""
+    if d.get("superspeed"):
+        return True
+    m = re.search(r"\d+", d.get("velocidad") or "")
+    return (m is not None and int(m.group(0)) >= 5000) or any(i.get("protocolo") == "03" for i in d["interfaces"])
+
+
+def gemelos(todos):
+    """USB 3 hubs are two hubs inside one box: a USB 3 half and a USB 2 half, each on its own bus.
+    Returns {path of the USB 3 half: path of the USB 2 half}, so both are shown as one hub.
+    Linux: the hub ports of one half point to the other half ("peer"). Windows: both halves share
+    the same ContainerId."""
+    hubs = {n: d for n, d in todos.items() if d["tipo"] == "hub" and not d["raiz"]}
+    pares = {}
+    if ES_WINDOWS:
+        por_cont = {}
+        for n, d in hubs.items():
+            if d.get("contenedor"):
+                por_cont.setdefault(d["contenedor"], []).append(n)
+        grupos = [g for g in por_cont.values() if len(g) == 2]
+    else:
+        base = ruta("sys/bus/usb/devices")
+        grupos = []
+        for n in hubs:
+            try:
+                puertos = [x for x in os.listdir(os.path.join(base, n, n + ":1.0")) if x.startswith(n + "-port")]
+            except OSError:
+                continue
+            for x in puertos:
+                p = os.path.join(base, n, n + ":1.0", x, "peer")
+                if os.path.exists(p):
+                    otro = os.path.basename(os.path.realpath(p)).rsplit("-port", 1)[0]
+                    if otro in hubs and otro != n:
+                        grupos.append([n, otro])
+                    break
+    for a, b in grupos:
+        ss_a, ss_b = es_superspeed(hubs[a]), es_superspeed(hubs[b])
+        if ss_a != ss_b:
+            pares[a if ss_a else b] = b if ss_a else a
+    return pares
+
+
 def externos(todos):
     """Marks what is external and assigns each device its closest visible parent (or the PC)."""
     ext = {}
@@ -389,14 +578,14 @@ def externos(todos):
         ext[n] = r
         return r
 
-    grupos, de_conector = conectores()
+    grupos, de_conector = conectores(todos)
     visibles = {}
     for n, d in todos.items():
         if es_externo(n):
             p = padre_de(n)
             while p is not None and not (p in todos and ext.get(p)):
                 p = padre_de(p)
-            v = {k: v for k, v in d.items() if k not in ("serie_completa", "byid_crudo", "clave", "lugar")}
+            v = {k: v for k, v in d.items() if k not in ("serie_completa", "byid_crudo", "clave", "lugar", "instancia")}
             v["padre"] = p or "pc"
             v["conector"] = n if (p is None) else ""
             if p is None:
@@ -404,6 +593,26 @@ def externos(todos):
                 if c:
                     v["padre"] = "con:" + c
             visibles[n] = v
+    # One USB 3 hub = one card: the USB 2 half stays (it is there on any port, so its name is kept),
+    # the USB 3 half is hidden and what is plugged into it hangs from the USB 2 half.
+    for ss, hs in gemelos(todos).items():
+        if ss in visibles and hs in visibles:
+            mitad = visibles.pop(ss)
+            visibles[hs]["usb3"] = True
+            visibles[hs]["gemelo"] = ss
+            visibles[hs]["nombre_sistema"] = mitad.get("nombre_sistema") or visibles[hs].get("nombre_sistema")
+            # the card shows the speeds of the hub's USB 3 half
+            # (top and now); the USB 2 half's go to the detail. A USB 2 half tops at 480 Mb/s: Windows
+            # may flag it "SuperSpeed capable" because it is in the same box as the USB 3 half.
+            h2 = visibles[hs]
+            h2["velocidad_usb2"] = h2.get("velocidad", "")
+            h2["velocidad_usb2_maxima"] = "480" if _num(h2.get("velocidad_maxima")) >= 480 else h2.get("velocidad_maxima", "")
+            for k in ("velocidad", "velocidad_mas", "velocidad_maxima", "velocidad_maxima_mas", "lento"):
+                if mitad.get("velocidad"):
+                    h2[k] = mitad.get(k)
+            for x in visibles.values():
+                if x["padre"] == ss:
+                    x["padre"] = hs
     # Hub power: what the owner notes wins; the hub's "self-powered" bit is only what the hub
     # declares, and many cheap hubs declare it without having a power supply.
     alim = cargar_banco().get("alimentacion", {})
@@ -540,8 +749,14 @@ class Vigia:
         eventos = []
         # another device in the same place between two reads = old one unplugged + new one plugged
         cambiados = {n for n in nuevo.keys() & self.actual.keys() if nuevo[n].get("huella") != self.actual[n].get("huella")}
+        # the USB 3 half of a hub that was briefly shown alone and is now joined to its USB 2 half:
+        # it was not unplugged, so it leaves no grey card and no history line
+        unidos = {v.get("gemelo") for v in nuevo.values() if v.get("gemelo")}
         for n in (self.actual.keys() - nuevo.keys()) | cambiados:
             if self.actual[n]["tipo"] == "conector":
+                continue
+            if n in unidos and n not in nuevo:
+                self.pendientes.pop(n, None)
                 continue
             if n in self.pendientes:        # unplugged before the system finished setting it up
                 hp, _ = self.pendientes.pop(n)
@@ -593,7 +808,7 @@ class Vigia:
             x["desde"] = time.strftime("%H:%M:%S", time.localtime(t))
             rec.append(x)
         return {"dispositivos": list(self.actual.values()), "recientes": rec, "historial": self.historial[-60:],
-                "nombres_usados": nombres_usados()}
+                "nombres_usados": nombres_usados(), "aviso_sistema": sistema()}
 
 
 def texto_corto(d):

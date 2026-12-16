@@ -5,7 +5,7 @@
 Muestra lo que está enchufado en los USB de la PC, en árbol: conector → hub → dispositivo.
 Lo interno de la notebook (cámara, Bluetooth, hubs internos) no aparece.
 
-Solo Python 3 (biblioteca estándar), en Linux. **Solo mira:** nunca abre un puerto serie, así que no
+Solo Python 3 (biblioteca estándar), en Linux o Windows. **Solo mira:** nunca abre un puerto serie, así que no
 reinicia ninguna placa. La página escucha únicamente en `127.0.0.1` (no se abre desde la red).
 
 La página está en **castellano e inglés**: botones ES / EN arriba a la derecha (recuerda la elección; la
@@ -69,7 +69,18 @@ La ruta USB (`1-4.2`) aparece al final de cada renglón del mapa. Lo que se edit
   "fuente propia" se muestra en la ficha pero no se usa: muchos hubs baratos lo declaran sin tenerla.
   Si un hub toma energía de la PC y lo conectado debajo pide más de 500 mA (consumo declarado),
   aparece un aviso. La PC no mide tensión ni corriente reales: no tiene sensores por puerto.
-- Velocidad del enlace, qué programa tiene abierto cada puerto serie ("en uso").
+- Dos velocidades por dispositivo y por hub, siempre separadas: **máx** (lo que puede el aparato, con
+  su generación: USB 1.1 12 Mb/s, USB 2.0 480 Mb/s, USB 3 Gen 1 5 Gb/s, Gen 2 10 Gb/s, Gen 2x2 20 Gb/s)
+  y **ahora** (a la que trabaja en esta PC, en ese puerto, con ese cable y hub). Si "ahora" es menor se
+  marca en ámbar: va más lento de lo que puede. Si la máxima no se puede saber dice "sin dato"; nunca se
+  copia la actual. "10 Gb/s o más": el sistema dice SuperSpeedPlus pero no si es Gen 2 o Gen 2x2.
+  - Windows: las dos las informa el hub (banderas de `IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2`).
+  - Linux: ahora es `speed`; la máxima sale de `bos_descriptors` (kernels de 2024 en adelante: la copia del
+    descriptor BOS que el kernel ya leyó; no se le manda nada al aparato).
+  - Lo que no es USB 3: un aparato a 1,5 Mb/s siempre es low speed; bcdUSB menor a 2.00 es USB 1.1
+    (12 Mb/s); un aparato USB 2.0 a 12 Mb/s en un puerto que da 480 es de 12 Mb/s (el saludo de alta
+    velocidad es obligatorio).
+- Qué programa tiene abierto cada puerto serie ("en uso").
 - Lo que se desconecta queda 5 minutos en gris, con la hora. Historial de altas y bajas.
 - Clic en un dispositivo: ruta USB (el conector físico, no cambia entre arranques), VID:PID,
   fabricante, producto, serie enmascarada (últimos 4), drivers, consumo declarado, by-id.
@@ -92,6 +103,22 @@ velocidad máxima del controlador. La **forma** (USB-A o USB-C) solo la informa 
 Eso se guarda en `banco.local.json` **por máquina** (fabricante y modelo), así el mismo programa
 sirve en otra PC sin mezclar datos. La velocidad real del conector la da el fabricante: el
 controlador puede llegar a más.
+
+## En Windows
+
+El mismo programa funciona en Windows 10/11: `python usbmap\web.py` o `python usbmap\consola.py`.
+Le pregunta directo a Windows (`windows.py`, con `cfgmgr32.dll`). Diferencias con Linux:
+
+- Los puertos serie aparecen como `COM3`, `COM7`… en vez de `/dev/ttyUSB0`.
+- Las rutas tienen el mismo estilo (`1-4.2`): los controladores USB se numeran 1, 2, 3… y los números
+  después del guion son los puertos que informa Windows.
+- Las velocidades (máx y ahora) de cada dispositivo y los conectores de la PC (también los vacíos, y USB-C cuando
+  Windows lo informa) se le preguntan a los hubs, como hace la herramienta "USB View" de Windows: solo
+  se abre el hub, nunca el dispositivo. Todavía no se muestran la velocidad máxima del controlador, el
+  consumo de cada dispositivo ni quién usa un puerto COM.
+- Un hub USB 3 son dos hubs por dentro (mitad USB 3 y mitad USB 2): se muestra como uno solo, también
+  en Linux.
+- La PC se identifica por su nombre en Windows (`COMPUTERNAME`).
 
 ## Cómo decide qué es externo
 
@@ -132,7 +159,8 @@ dispositivo van en su perfil (etapa 3).
 
 | Archivo | Qué hace |
 |---|---|
-| `nucleo.py` | Lee `/sys`, arma el árbol y calcula los cambios (lo usan los dos) |
+| `windows.py` | Lee el árbol USB en Windows (lo usa `nucleo.py`) |
+| `nucleo.py` | Lee `/sys` (o Windows con `windows.py`), arma el árbol y calcula los cambios (lo usan los dos) |
 | `web.py` | Servidor local y página |
 | `consola.py` | Vista de terminal: solo reescribe las líneas que cambian |
 | `alias.json` | Lista de ocultos |
