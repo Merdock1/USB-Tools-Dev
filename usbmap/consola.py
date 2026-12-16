@@ -10,13 +10,20 @@ It does not clear the screen on every pass: it only rewrites the lines that chan
 It never opens serial ports. Edits are saved in banco.local.json, the same file the web page uses.
 """
 import argparse
-import select
+import os
 import shutil
 import signal
 import sys
-import termios
 import time
-import tty
+
+try:                    # Linux / Mac: read single keys with termios
+    import select
+    import termios
+    import tty
+    POSIX = True
+except ImportError:     # Windows: msvcrt reads single keys
+    import msvcrt
+    POSIX = False
 
 import nucleo
 
@@ -32,13 +39,42 @@ TIPO = {"hub": "hub", "serie": "serie", "mouse": "mouse", "teclado": "teclado", 
         "almacenamiento": "almacenamiento", "red": "red", "cámara": "cámara", "audio": "audio", "inalámbrico": "inalámbrico", "otro": "otro"}
 
 
-def vel(s):
-    """Link speed as short text: "1,5M", "12M", "480M" or G for USB 3."""
+def pto(t):
+    """Serial port name: /dev/ttyUSB0 on Linux, COM3 on Windows."""
+    return t if t.upper().startswith("COM") else "/dev/" + t
+
+
+def vel(s, mas=False):
+    """Speed as short text: "1,5M", "12M", "480M" or G for USB 3 ("10G+" when it may be more)."""
     try:
         v = float(s)
-    except ValueError:
+    except (TypeError, ValueError):
         return ""
-    return "1,5M" if v <= 1.5 else "12M" if v <= 12 else "480M" if v <= 480 else "%gG" % (v / 1000)
+    t = "1,5M" if v <= 1.5 else "12M" if v <= 12 else "480M" if v <= 480 else "%gG" % (v / 1000)
+    return t + ("+" if mas else "")
+
+
+def gen(s, mas=False):
+    """Top speed with its generation: "USB 3 Gen 2 · 10 Gb/s"; "sin dato" when unknown."""
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        return "sin dato"
+    if not v:
+        return "sin dato"
+    g = ("USB 1.1 Low Speed" if v <= 1.5 else "USB 1.1" if v <= 12 else "USB 2.0" if v <= 480 else
+         "USB 3 Gen 1" if v <= 5000 else "USB 3 Gen 2" if v <= 10000 else "USB 3 Gen 2x2")
+    t = ("%g Mb/s" % v).replace(".", ",") if v < 1000 else "%g Gb/s" % (v / 1000)
+    return "%s · %s%s" % (g, t, " o más" if mas else "")
+
+
+def velocidades(d):
+    """The two speeds of a device for the tree line: "máx 10G+ · ahora 5G" (amber when slower than it can)."""
+    if not d.get("velocidad") and not d.get("velocidad_maxima"):
+        return ""
+    t = "máx %s · ahora %s" % (vel(d.get("velocidad_maxima"), d.get("velocidad_maxima_mas")) or "sin dato",
+                               vel(d.get("velocidad"), d.get("velocidad_mas")) or "sin dato")
+    return (FIN + AMAR + t + " (más lento de lo que puede)" + FIN + GRIS) if d.get("lento") else t
 
 
 def lineas(foto, ancho):
@@ -83,12 +119,12 @@ def lineas(foto, ancho):
             if d.get("unidad"):
                 partes.append(c + "u%s" % d["unidad"] + FIN)
             if d["ttys"]:
-                partes.append(c + " ".join("/dev/" + t for t in d["ttys"]) + FIN)
+                partes.append(c + " ".join(pto(t) for t in d["ttys"]) + FIN)
             info = [TIPO.get(d["tipo"], d["tipo"])]
             if d.get("chip") and d["chip"] != nombre:
                 info.append(d["chip"])
-            if vel(d.get("velocidad", "")):
-                info.append(vel(d["velocidad"]))
+            if velocidades(d):
+                info.append(velocidades(d))
             if d["tipo"] == "hub":
                 a = d.get("alimentacion")
                 info.append("alimentación: PC" if a == "pc" else "alimentación: externa" if a == "externa" else "alimentación: sin anotar")
@@ -156,13 +192,17 @@ def preguntar(texto):
 def detalle(d):
     """Prints every detail of a device or connector, like the details panel of the web page."""
     if d["tipo"] == "conector":
-        filas = [("puertos en Linux", " + ".join(d.get("puertos", []))), ("tipo de conexión", d.get("tipo_conexion", "")),
+        filas = [("puertos del sistema", " + ".join(d.get("puertos", []))), ("tipo de conexión", d.get("tipo_conexion", "")),
                  ("forma", ("USB-" + d["forma"]) if d.get("forma") else "sin anotar"), ("USB 3", "sí" if d.get("usb3") else "no")]
     else:
-        filas = [("nombre del sistema", d.get("nombre_sistema", "")), ("puerto", " ".join("/dev/" + t for t in d.get("ttys", []))),
+        filas = [("nombre del sistema", d.get("nombre_sistema", "")), ("puerto", " ".join(pto(t) for t in d.get("ttys", []))),
                  ("ruta USB", d["ruta"]), ("VID:PID", d.get("vidpid", "")), ("fabricante", d.get("fabricante", "")),
                  ("producto", d.get("producto", "")), ("chip", d.get("chip", "")), ("serie", d.get("serie", "")),
-                 ("drivers", ", ".join(d.get("drivers", []))), ("velocidad", vel(d.get("velocidad", ""))),
+                 ("drivers", ", ".join(d.get("drivers", []))), ("velocidad máxima del aparato", gen(d.get("velocidad_maxima"), d.get("velocidad_maxima_mas")) if velocidades(d) else ""),
+                 ("velocidad actual en esta PC", ((vel(d.get("velocidad"), d.get("velocidad_mas")) or "sin dato") +
+                                                  (" (más lento de lo que puede)" if d.get("lento") else "")) if velocidades(d) else ""),
+                 ("mitad USB 2 del hub", ("máx %s · ahora %s" % (vel(d.get("velocidad_usb2_maxima")) or "sin dato", vel(d.get("velocidad_usb2"))))
+                  if d.get("velocidad_usb2") else ""),
                  ("consumo declarado", d.get("consumo", "")), ("by-id", "  ".join(d.get("byid", []))),
                  ("en uso", ", ".join("%s: %s (pid %s)" % (u["tty"], u["comando"], u["pid"]) for u in d.get("uso", [])))]
         if d["tipo"] == "hub":
@@ -215,7 +255,7 @@ def menu():
         print(NEG + "Menú de edición" + FIN + GRIS + "  (lo mismo que en la página; se guarda en banco.local.json)" + FIN)
         print()
         for i, (d, nivel) in enumerate(lista, 1):
-            extra = d["tipo"] if d["tipo"] != "serie" else " ".join("/dev/" + t for t in d.get("ttys", [])) or "serie"
+            extra = d["tipo"] if d["tipo"] != "serie" else " ".join(pto(t) for t in d.get("ttys", [])) or "serie"
             print("  %3d  %s%s  %s%s  %s%s" % (i, "   " * nivel, etiqueta(d), GRIS, extra, d["ruta"] if d["tipo"] != "conector" else "", FIN))
         print()
         r = preguntar("Número para elegir · r = recargar · Enter = volver al mapa: ").lower()
@@ -286,21 +326,35 @@ def main():
     vig = nucleo.Vigia()
     salida = sys.stdout
     teclas = sys.stdin.isatty()
+    if not POSIX:
+        os.system("")                                    # Windows 10+: turns on the terminal color codes
     fd = sys.stdin.fileno()
-    modo_normal = termios.tcgetattr(fd) if teclas else None
+    modo_normal = termios.tcgetattr(fd) if (teclas and POSIX) else None
     salida.write(E + "?1049h" + E + "?25l" + E + "2J")   # alternate screen, no cursor, cleared ONCE
-    if teclas:
+    if teclas and POSIX:
         tty.setcbreak(fd)                                # read single keys without Enter
     previas, tam_prev = [], None
 
     def terminar(*_):
         """Restores the terminal (normal keyboard mode, visible cursor, original screen) and exits."""
-        if teclas:
+        if teclas and POSIX:
             termios.tcsetattr(fd, termios.TCSADRAIN, modo_normal)
         salida.write(E + "?25h" + E + "?1049l")
         salida.flush()
         sys.exit(0)
     signal.signal(signal.SIGTERM, terminar)
+
+    def tecla(espera):
+        """Waits up to "espera" seconds for a key; returns it in lower case, or "" if none was pressed."""
+        if POSIX:
+            listo, _, _ = select.select([sys.stdin], [], [], espera)
+            return sys.stdin.read(1).lower() if listo else ""
+        fin = time.time() + espera
+        while time.time() < fin:
+            if msvcrt.kbhit():
+                return msvcrt.getwch().lower()
+            time.sleep(0.05)
+        return ""
     try:
         while True:
             vig.paso()
@@ -322,17 +376,18 @@ def main():
             if not teclas:
                 time.sleep(a.periodo)
                 continue
-            listo, _, _ = select.select([sys.stdin], [], [], a.periodo)   # wait for a key or the next pass
-            if listo:
-                k = sys.stdin.read(1).lower()
+            k = tecla(a.periodo)                 # wait for a key or the next pass
+            if k:
                 if k == "q":
                     terminar()
                 if k == "m":
-                    termios.tcsetattr(fd, termios.TCSADRAIN, modo_normal)   # normal typing for the menu
+                    if POSIX:
+                        termios.tcsetattr(fd, termios.TCSADRAIN, modo_normal)   # normal typing for the menu
                     salida.write(E + "?25h")
                     salida.flush()
                     menu()
-                    tty.setcbreak(fd)
+                    if POSIX:
+                        tty.setcbreak(fd)
                     salida.write(E + "?25l" + E + "2J")
                     previas, tam_prev = [], None   # redraw the whole map after the menu
     except KeyboardInterrupt:

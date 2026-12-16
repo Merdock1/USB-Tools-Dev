@@ -210,18 +210,21 @@ const A=document.getElementById('arbol'),H=document.getElementById('hist');
 const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting…','Historial':'History',
  'De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo':
  'From the PC outwards · click the name to copy it · click the rest of the card for details · click a value to copy it',
+ 'máx':'max','ahora':'now','sin dato':'unknown','o más':'or more','más lento de lo que puede':'slower than it can go',
+ 'mitad USB 2 del hub':'hub USB 2 half','para lo que es USB 2 o 1.1':'for USB 2 or 1.1 devices','velocidad actual en esta PC':'current speed on this PC','velocidad máxima del aparato':'device top speed',
+ 'Va más lento de lo que puede. Suele ser el puerto o el hub; también puede ser el cable.':'It works slower than it can. Usually the port or the hub; it can also be the cable.',
  'Conector':'Connector','vacío':'empty','en uso':'in use','Hub nivel':'Hub level','Puerto':'Port',
  'en vivo · solo lectura, no abre los puertos':'live · read-only, never opens the ports','sin conexión con web.py':'no connection with web.py',
  'hub':'hub','puerto serie':'serial port','mouse':'mouse','teclado':'keyboard','entrada (HID)':'input (HID)','almacenamiento':'storage','red':'network',
  'conector':'connector','cámara':'camera','audio':'audio','inalámbrico':'wireless','otro':'other',
  'subir':'move up','bajar':'move down','USB-C (lo informa la PC)':'USB-C (reported by the PC)','La PC no informa la forma del conector: elegila vos':'The PC does not report the connector shape: choose it',
- 'forma':'shape','corriente':'current','puertos en Linux':'Linux ports','tipo de conexión':'connection type','velocidad máxima del controlador':'controller max speed',
+ 'forma':'shape','corriente':'current','puertos del sistema':'system ports','tipo de conexión':'connection type','velocidad máxima del controlador':'controller max speed',
  'nombre':'name','guardar':'save','p. ej. izquierdo, derecho atrás':'e.g. left, right back',
  'La velocidad real del conector la da el fabricante de la PC; el controlador puede llegar a más.':'The real speed of the connector comes from the PC maker; the controller may support more.',
  'unidad':'unit','alimentación':'power','externa':'external','De dónde toma energía este hub (lo anotás vos; el hub ':'Where this hub takes power from (you note it; the hub ',
  'declara tener fuente propia':'declares its own power supply','declara tomarla del USB':'declares it takes it from USB',
  'lo conectado pide':'devices below draw','y un puerto USB 2.0 da 500 mA':'and a USB 2.0 port gives 500 mA',
- 'desconectado':'unplugged','Linux no sabe si este conector es externo':'Linux does not know if this connector is external','conector ?':'connector ?',
+ 'desconectado':'unplugged','El sistema no sabe si este conector es externo':'The system does not know if this connector is external','conector ?':'connector ?',
  'nombre del sistema':'system name','puerto':'port','ruta USB':'USB path','(conector de la PC)':'(PC connector)','fabricante':'manufacturer','producto':'product',
  'serie':'serial','consumo declarado':'declared power','el hub declara':'hub declares','fuente propia (no confiable)':'own power supply (not trusted)','toma energía del USB':'takes power from USB',
  'pide lo conectado debajo':'drawn by devices below','Copia el nombre y todos los datos':'Copies the name and every detail','copiar':'copy',
@@ -263,7 +266,14 @@ const ICO={
 function icono(t){const p=ICO[t]||(t==='hid'||t==='inalámbrico'?ICO.mouse:ICO.otro);
  return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`}
 // Link speed as text ("USB 2.0 · 480 Mb/s").
-function vel(s){const v=+s;if(!v)return'';if(v<=1.5)return'USB 1.1 · 1,5 Mb/s';if(v<=12)return'USB 1.1 · 12 Mb/s';if(v<=480)return'USB 2.0 · 480 Mb/s';return'USB 3 · '+(v/1000)+' Gb/s'}
+function vel(s,mas){const v=+s;if(!v)return'';const t=v<1000?String(v).replace('.',',')+' Mb/s':(v/1000)+' Gb/s';return t+(mas?' '+T('o más'):'')}
+// Top speed with its generation ("USB 3 Gen 2 · 10 Gb/s"): only for the device's top speed, never for the speed it works at now.
+function gen(s,mas){const v=+s;if(!v)return T('sin dato');const g=v<=1.5?'USB 1.1 Low Speed':v<=12?'USB 1.1':v<=480?'USB 2.0':v<=5000?'USB 3 Gen 1':v<=10000?'USB 3 Gen 2':'USB 3 Gen 2x2';return g+' · '+vel(s,mas)}
+// The two speed tags of a device: top (generation) and now (on this PC); amber when it works slower than it can.
+function etqVel(d){if(!d.velocidad&&!d.velocidad_maxima)return[];
+ const lento=T('Va más lento de lo que puede. Suele ser el puerto o el hub; también puede ser el cable.');
+ return[`<span class="etq" title="${T('velocidad máxima del aparato')}">${T('máx')} ${esc(gen(d.velocidad_maxima,d.velocidad_maxima_mas))}</span>`,
+  `<span class="etq${d.lento?' av':''}" title="${d.lento?lento:T('velocidad actual en esta PC')}">${T('ahora')} ${esc(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))}${d.lento?' · '+T('más lento de lo que puede'):''}</span>`]}
 const NOMBRE_TIPO={hub:'hub',serie:'puerto serie',mouse:'mouse',teclado:'teclado',hid:'entrada (HID)',almacenamiento:'almacenamiento',red:'red',conector:'conector','cámara':'cámara',audio:'audio','inalámbrico':'inalámbrico',otro:'otro'};
 const TIPO=t=>T(NOMBRE_TIPO[t]||t);
 // Sends what is noted on the page to web.py. The X-Usbmap header keeps other sites from doing it.
@@ -278,12 +288,14 @@ function cuerpoConector(d){
  const et=[forma,`<span class="etq">${d.usb3?'USB 2.0 + USB 3':'USB 2.0'}</span>`];
  if(d.typec_modo)et.push(`<span class="etq">${T('corriente')}: ${esc(d.typec_modo)}</span>`);
  if(!d.ocupado)et.push(`<span class="etq">${T('vacío')}</span>`);
- const dl=[[T('puertos en Linux'),d.puertos.join(' + ')],[T('tipo de conexión'),d.tipo_conexion],[T('velocidad máxima del controlador'),d.velocidad_max>=1000?(d.velocidad_max/1000)+' Gb/s':d.velocidad_max+' Mb/s']];
+ const dl=[[T('puertos del sistema'),d.puertos.join(' + ')],[T('tipo de conexión'),d.tipo_conexion],[T('velocidad máxima del controlador'),!d.velocidad_max?'':d.velocidad_max>=1000?(d.velocidad_max/1000)+' Gb/s':d.velocidad_max+' Mb/s']].filter(x=>x[1]);
  return `<div class="cab">${icono('conector')}<span class="tit">${esc(tit)}</span>${et.join('')}</div>
   <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
   <div class="nombre">${T('nombre')} <input maxlength="40" placeholder="${T('p. ej. izquierdo, derecho atrás')}" value="${esc(d.nombre)}"><button>${T('guardar')}</button></div>
   <div class="nota">${T('La velocidad real del conector la da el fabricante de la PC; el controlador puede llegar a más.')}</div></div>`;
 }
+// Serial port name: /dev/ttyUSB0 on Linux, COM3 on Windows.
+function pto(t){return /^COM\d+$/.test(t)?t:'/dev/'+t}
 // Current label: name + where it is plugged in (1-4.4.4 -> 1444). Not stored: it changes if the device moves.
 function lugar(d){const p=String(d.ruta_usb||d.ruta).split(/[-.]/);return p.some(x=>x.length>1)?p.join('.'):p.join('')}
 // Card of a device: title, tags, serial port, details and name field.
@@ -295,18 +307,18 @@ function cuerpo(d){
  et.push(`<span class="etq">${esc(TIPO(d.tipo))}</span>`);
  if(FAMILIAS.includes(d.familia))et.push(`<span class="etq f">${esc(T(NOMBRE_FAMILIA[d.familia]))}</span>`);
  if(d.chip&&d.chip!==tit)et.push(`<span class="etq">${esc(T(d.chip))}</span>`);
- if(d.velocidad)et.push(`<span class="etq">${esc(vel(d.velocidad))}</span>`);
+ et.push(...etqVel(d));
  if(d.tipo==='hub'&&!d.reciente)et.push(`<span class="alim" title="${T('De dónde toma energía este hub (lo anotás vos; el hub ')}${T(d.autoalimentado?'declara tener fuente propia':'declara tomarla del USB')})">${T('alimentación')}
    <button data-v="pc" class="${d.alimentacion==='pc'?'on':''}">PC</button><button data-v="externa" class="${d.alimentacion==='externa'?'on':''}">${T('externa')}</button></span>`);
  if(d.uso&&d.uso.length)et.push(`<span class="etq uso">${T('en uso')}: ${esc(d.uso.map(u=>u.comando).join(', '))}</span>`);
  if(d.aviso)et.push(`<span class="etq av">${esc(T('lo conectado pide')+' '+d.consumo_debajo+' mA '+T('y un puerto USB 2.0 da 500 mA'))}</span>`);
  if(d.desde)et.push(`<span class="etq">${T('desconectado')} ${esc(d.desde)}</span>`);
- if(d.removable==='unknown'&&d.padre==='pc')et.push(`<span class="etq" title="${T('Linux no sabe si este conector es externo')}">${T('conector ?')}</span>`);
- const tty=d.ttys&&d.ttys.length?`<span class="tty">${d.ttys.map(t=>'/dev/'+esc(t)).join(' ')}</span>`:'';
+ if(d.removable==='unknown'&&d.padre==='pc')et.push(`<span class="etq" title="${T('El sistema no sabe si este conector es externo')}">${T('conector ?')}</span>`);
+ const tty=d.ttys&&d.ttys.length?`<span class="tty">${d.ttys.map(t=>esc(pto(t))).join(' ')}</span>`:'';
  const dl=[[T('nombre del sistema'),d.nombre&&d.nombre!==d.nombre_sistema?d.nombre_sistema:''],
-  [T('puerto'),(d.ttys||[]).map(t=>'/dev/'+t).join(' ')],[T('unidad'),d.unidad],
+  [T('puerto'),(d.ttys||[]).map(pto).join(' ')],[T('unidad'),d.unidad],
   [T('ruta USB'),(d.ruta_usb||d.ruta)+(d.conector?' '+T('(conector de la PC)'):'')],['VID:PID',d.vidpid],[T('fabricante'),d.fabricante],[T('producto'),d.producto],
-  [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
+  [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('velocidad máxima del aparato'),d.velocidad||d.velocidad_maxima?gen(d.velocidad_maxima,d.velocidad_maxima_mas):''],[T('velocidad actual en esta PC'),d.velocidad||d.velocidad_maxima?(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))+(d.lento?' · '+T('más lento de lo que puede'):''):''],[T('mitad USB 2 del hub'),d.velocidad_usb2?T('máx')+' '+gen(d.velocidad_usb2_maxima)+' · '+T('ahora')+' '+vel(d.velocidad_usb2)+' · '+T('para lo que es USB 2 o 1.1'):''],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
   [T('en uso'),(d.uso||[]).map(u=>u.tty+': '+u.comando+' (pid '+u.pid+')').join(', ')]].filter(x=>x[1]);
  return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(tit)}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
   <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>${d.nota?`<div class="nota">${esc(d.nota)}</div>`:''}
@@ -408,7 +420,7 @@ function pintar(foto,eventos){
  });
  for(const [r,f] of filas){if(r!=='pc'&&!ruta.has(r)){filas.delete(r);firmas.delete(r);f.classList.add('sale');setTimeout(()=>f.remove(),350)}}
  let v=document.getElementById('vacio');
- if(!foto.dispositivos.length&&!foto.recientes.length){if(!v){v=document.createElement('div');v.id='vacio';}v.textContent=T('No hay nada conectado en los USB de la PC.');A.appendChild(v)}else if(v)v.remove();
+ if(!foto.dispositivos.length&&!foto.recientes.length){if(!v){v=document.createElement('div');v.id='vacio';}v.textContent=foto.aviso_sistema||T('No hay nada conectado en los USB de la PC.');A.appendChild(v)}else if(v)v.remove();
  H.innerHTML=foto.historial.slice().reverse().map(h=>`<div class="ev ${h[1]}"><time>${esc(h[0])}</time><b>${h[1]==='alta'?'+':h[1]==='baja'?'−':'·'}</b><span>${esc(h[1]==='inicio'?h[2].replace('dispositivos externos',T('dispositivos externos')):h[2])}</span></div>`).join('');
 }
 const es=new EventSource('/eventos');

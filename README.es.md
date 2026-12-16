@@ -31,7 +31,8 @@ Es un proyecto independiente: no depende de ningún otro proyecto.
 
 ## Requisitos
 
-Linux y Python 3 (solo biblioteca estándar). Sin paquetes externos, sin Electron.
+Linux o Windows 10/11, y Python 3 (solo biblioteca estándar). Sin paquetes externos, sin Electron.
+En Windows, en los comandos se escribe `python` en lugar de `python3` y `\` en lugar de `/`.
 
 ## Uso rápido
 
