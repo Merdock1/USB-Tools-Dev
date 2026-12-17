@@ -30,7 +30,7 @@ class Estado:
         self.ultima = None
         self.forzar = False
         # State of the reading, shown at the top of the page: "ok", or "error" since "desde" (last good read: "ultimo_ok")
-        self.monitor = {"estado": "esperando", "ultimo_ok": "", "desde": "", "error": ""}
+        self.monitor = {"estado": "esperando", "ultimo_ok": "", "desde": "", "error": "", "omitidos": {}}
 
     def bucle(self, periodo):
         """Every "periodo" seconds reads the USB tree; on changes, sends the new snapshot to every open page.
@@ -61,9 +61,14 @@ class Estado:
             if nuevo:
                 self.enviar(dict(self.ultima, eventos=[], monitor=dict(self.monitor)))
             return
-        volvio = self.monitor["estado"] != "ok"
-        self.monitor.update(estado="ok", ultimo_ok=hora, desde="", error="")
-        if eventos or self.ultima is None or self.forzar or volvio:
+        # "parcial": the tree was read but some device could not be understood (it is left out)
+        estado = "parcial" if foto.get("omitidos") else "ok"
+        cambio = self.monitor["estado"] != estado or self.monitor.get("omitidos") != foto.get("omitidos")
+        if cambio and estado == "parcial":
+            print("usbmap: no se pudieron leer: %s" % "; ".join("%s (%s)" % kv for kv in sorted(foto["omitidos"].items())),
+                  file=sys.stderr)
+        self.monitor.update(estado=estado, ultimo_ok=hora, desde="", error="", omitidos=foto.get("omitidos", {}))
+        if eventos or self.ultima is None or self.forzar or cambio:
             self.forzar = False
             foto["eventos"] = [{"tipo": t, "ruta": d["ruta"]} for t, d, _ in eventos]
             foto["monitor"] = dict(self.monitor)
@@ -227,6 +232,7 @@ border-radius:10px;padding:8px 12px;cursor:pointer;transition:box-shadow .3s, op
 .idioma{margin-left:auto;display:inline-flex;gap:2px}
 .idioma button{font:inherit;font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
 .idioma button.on{background:var(--texto);color:var(--fondo);border-color:var(--texto)}
+.etq.rep{color:var(--aviso);border-color:color-mix(in srgb,var(--aviso) 45%,transparent)}
 .etq.uso{color:var(--rojo);border-color:color-mix(in srgb,var(--rojo) 45%,transparent)}
 .etq.av{color:var(--aviso);border-color:color-mix(in srgb,var(--aviso) 45%,transparent)}
 .alim{font-size:11px;color:var(--suave);display:inline-flex;align-items:center;gap:4px}
@@ -303,7 +309,7 @@ main{grid-template-columns:minmax(0,1280px) 340px;justify-content:start}
 .cab .etq.av:not(.ah)::before{content:"⚠ "}
 .nodo:has(.lentoav,.etq.av:not(.ah)){border-color:color-mix(in srgb,var(--aviso) 60%,transparent);border-left-color:var(--c);background:color-mix(in srgb,var(--aviso) 5%,var(--panel))}
 /* narrow cards (small window, deep in the tree): the specs follow the name instead of fixed columns */
-@container (max-width:900px){
+@container (max-width:1050px){
  .cab .tty,.cab .etq.tipo,.cab .tty~.etq.tipo{margin-left:0}
  .cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{width:auto;margin-right:10px}
  .copiar{margin-left:auto}
@@ -351,7 +357,9 @@ const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting�
  'la lectura de los USB falla desde':'reading the USB ports fails since','última lectura buena':'last good read','ninguna':'none',
  'banco.local.json está dañado: no se guardó para no perder datos (ver README)':'banco.local.json is damaged: nothing was saved, so nothing is lost (see README)',
  'en ese puerto ahora hay otro dispositivo: no se guardó el nombre':'another device is on that port now: the name was not saved',
- 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data','evento':'event','eventos':'events',
+ 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data','evento':'event','eventos':'events','en vivo':'live','aparato no se pudo leer':'device could not be read','aparatos no se pudieron leer':'devices could not be read',
+ 'serie repetida':'repeated serial','Otro aparato conectado tiene la misma serie (chips clonados): se reconoce por el lugar.':'Another plugged-in device has the same serial (cloned chips): it is recognized by its location.',
+ 'Su serie está repetida en otro aparato conectado (chips clonados): el nombre queda para este conector. Si la movés de lugar, hay que volver a ponérselo.':'Its serial is repeated on another plugged-in device (cloned chips): the name stays with this connector. If you move it, name it again.',
  'STM32 en modo carga (HID de WeAct)':'STM32 in bootloader mode (WeAct HID)','STM32 en modo carga (DFU)':'STM32 in bootloader mode (DFU)','RP2040 en modo carga (BOOTSEL)':'RP2040 in bootloader mode (BOOTSEL)'};
 let IDIOMA='es';
 try{IDIOMA=localStorage.getItem('usbmap_idioma')||((navigator.language||'').toLowerCase().startsWith('es')?'es':'en')}catch(e){IDIOMA=(navigator.language||'').toLowerCase().startsWith('es')?'es':'en'}
@@ -373,7 +381,10 @@ function estadoLectura(){
  const m=ultimaFoto.monitor;if(!conectado)return;
  if(m&&m.estado==='error'){punto.className='falla';txt.dataset.e='';
   txt.textContent=`${T('la lectura de los USB falla desde')} ${m.desde} · ${T('última lectura buena')} ${m.ultimo_ok||T('ninguna')} · ${m.error}`}
- else{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e)}}
+ else if(m&&m.estado==='parcial'){const o=Object.keys(m.omitidos||{});punto.className='falla';txt.dataset.e='';
+  txt.textContent=`${T('en vivo')} · ${o.length} ${T(o.length===1?'aparato no se pudo leer':'aparatos no se pudieron leer')} (${o.join(', ')})`;
+  txt.title=Object.entries(m.omitidos).map(([r,e])=>r+': '+e).join('\n')}
+ else{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e);txt.title=''}}
 const filas=new Map(), firmas=new Map(), abiertos=new Set();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ICO={
@@ -446,6 +457,7 @@ function cuerpo(d){
  et.push(...etqVel(d));
  if(d.tipo==='hub'&&!d.reciente)et.push(`<span class="alim" title="${T('De dónde toma energía este hub (lo anotás vos; el hub ')}${T(d.autoalimentado?'declara tener fuente propia':'declara tomarla del USB')})">${T('alimentación')}
    <button data-v="pc" class="${d.alimentacion==='pc'?'on':''}">PC</button><button data-v="externa" class="${d.alimentacion==='externa'?'on':''}">${T('externa')}</button></span>`);
+ if(d.serie_repetida)et.push(`<span class="etq rep" title="${T('Otro aparato conectado tiene la misma serie (chips clonados): se reconoce por el lugar.')}">${T('serie repetida')}</span>`);
  if(d.uso&&d.uso.length)et.push(`<span class="etq uso">${T('en uso')}: ${esc(d.uso.map(u=>u.comando).join(', '))}</span>`);
  if(d.aviso)et.push(`<span class="etq av">${esc(T('lo conectado pide')+' '+d.consumo_debajo+' mA '+T('y un puerto USB 2.0 da 500 mA'))}</span>`);
  if(d.desde)et.push(`<span class="etq">${T('desconectado')} ${esc(d.desde)}</span>`);
@@ -459,7 +471,7 @@ function cuerpo(d){
  return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(String(tit).trim())}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
   <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>${d.nota?`<div class="nota">${esc(d.nota)}</div>`:''}
   ${d.reciente?'':`<div class="nombre">${T('nombre')} <input maxlength="40" autocomplete="off" placeholder="${esc(d.nombre_sistema)}" value="${esc(d.nombre_usuario)}"><button>${T('guardar')}</button></div>
-  <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
+  <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':d.serie_repetida?'Su serie está repetida en otro aparato conectado (chips clonados): el nombre queda para este conector. Si la movés de lugar, hay que volver a ponérselo.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
 }
 // Orders the list as a tree (parent before children) and computes the tree guide lines.
 function orden(lista){

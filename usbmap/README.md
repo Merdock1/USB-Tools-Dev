@@ -140,6 +140,10 @@ external hub. `fixed` is hidden. If something internal shows up, add it to `ocul
 
 ## Names
 
+> **Repeated serials:** if two devices plugged in at once have the same serial (it happens with cloned chips, for example FTDI), they cannot be told apart by serial: both show the **serie repetida** (repeated serial) tag and are recognized by their location, like devices without a serial. A name saved earlier by serial is not deleted: it shows again once only one of them is plugged in.
+>
+> If a device reports data that cannot be understood, only that device is skipped: the state at the top turns amber with "1 aparato no se pudo leer (1-9)" (1 device could not be read) and the rest of the map is still shown.
+
 Each device shows the **name reported by the system** (the USB "product" string; if missing, the
 manufacturer, the chip or the VID:PID). To rename it: click the device, "nombre" field, "guardar".
 An empty name brings back the system name. Names are stored in `banco.local.json` (out of git):

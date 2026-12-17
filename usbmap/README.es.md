@@ -144,6 +144,10 @@ un hub externo. Lo `fixed` se oculta. Si algo interno se cuela, se agrega a `ocu
 
 ## Nombres
 
+> **Series repetidas:** si dos aparatos conectados a la vez tienen la misma serie (pasa con chips clonados, por ejemplo FTDI), no se pueden distinguir por serie: los dos muestran la etiqueta **serie repetida** y se reconocen por el lugar, como los que no tienen serie. Un nombre guardado antes por serie no se borra: vuelve a aparecer cuando queda uno solo conectado.
+>
+> Si un aparato trae un dato que no se entiende, se saltea solo ese: el estado de arriba se pone ámbar con "1 aparato no se pudo leer (1-9)" y el resto del mapa se sigue viendo.
+
 Cada dispositivo aparece con el **nombre que le da el sistema** (el "producto" que informa por USB;
 si no tiene, el fabricante, el chip o el VID:PID). Para ponerle otro: clic en el dispositivo, campo
 "nombre", guardar. Vacío vuelve al nombre del sistema. Se guarda en `banco.local.json` (fuera de git):

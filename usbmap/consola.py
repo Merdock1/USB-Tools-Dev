@@ -129,6 +129,8 @@ def lineas(foto, ancho):
                 a = d.get("alimentacion")
                 info.append("alimentación: PC" if a == "pc" else "alimentación: externa" if a == "externa" else "alimentación: sin anotar")
             partes.append(GRIS + " · ".join(info) + "  " + d["ruta"] + FIN)
+            if d.get("serie_repetida"):
+                partes.append(AMAR + "serie repetida" + FIN)
             if d.get("uso"):
                 partes.append(ROJO + "en uso: " + ", ".join(u["comando"] for u in d["uso"]) + FIN)
             if d.get("aviso"):
@@ -209,6 +211,7 @@ def detalle(d):
             filas.append(("alimentación", {"pc": "PC", "externa": "externa"}.get(d.get("alimentacion"), "sin anotar")))
             filas.append(("pide lo conectado debajo", "%s mA" % d.get("consumo_debajo", 0)))
         filas.append(("se reconoce por", "su serie (el nombre la sigue a cualquier conector)" if d.get("por_serie")
+                      else "lugar: su serie está repetida en otro aparato conectado (chips clonados)" if d.get("serie_repetida")
                       else "modelo y lugar (si se mueve, hay que volver a nombrarla)"))
     print()
     print(NEG + etiqueta(d) + FIN)
@@ -378,6 +381,8 @@ def main():
                 falla["error"] = "%s: %s" % (type(e).__name__, e)
             tam = shutil.get_terminal_size((100, 30))
             nuevas = lineas(foto, tam.columns)
+            if not falla["error"] and vig.omitidos:
+                nuevas = [AMAR + ("no se pudieron leer: %s" % "; ".join("%s (%s)" % kv for kv in sorted(vig.omitidos.items())))[: tam.columns] + FIN] + nuevas
             if falla["error"]:
                 nuevas = [AMAR + ("la lectura de los USB falla desde %s · última lectura buena %s · %s"
                                   % (falla["desde"], falla["ultimo_ok"] or "ninguna", falla["error"]))[: tam.columns] + FIN] + nuevas
