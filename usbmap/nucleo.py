@@ -208,59 +208,90 @@ def escanear():
     alias = cargar_json("alias.json", "dispositivos")
     ocultar = cargar_json("alias.json", "ocultar")
     propios = seccion(cargar_banco(), "nombres")
-    todos = {}
+    global omitidos
+    crudos, fallas = {}, {}
     if ES_WINDOWS:
         for n, d in windows.leer().items():
             if not d.pop("listo") and not d["raiz"]:
                 continue    # still being set up by Windows: it will show on the next pass, complete
             d["byid"] = []
-            todos[n] = completar(d, alias, ocultar, propios)
-        maximas(todos)
-        return todos
-    if not ES_LINUX:
-        return todos
+            crudos[n] = d
+    elif ES_LINUX:
+        crudos, fallas = leer_linux()
+    # The same serial on two devices plugged in at once (cloned chips, e.g. FTDI clones share serial and
+    # VID:PID): it cannot tell them apart, so those devices are recognized by location, like devices without one.
+    vistas = {}
+    for d in crudos.values():
+        if not d["raiz"] and serie_util(d["serie_completa"]):
+            vistas[d["serie_completa"]] = vistas.get(d["serie_completa"], 0) + 1
+    repetidas = {x for x, k in vistas.items() if k > 1}
+    todos = {}
+    for n, d in crudos.items():
+        try:
+            todos[n] = completar(d, alias, ocultar, propios, repetidas)
+        except Exception as e:      # noqa: BLE001 -- one odd device must not hide the whole tree
+            fallas[n] = "%s: %s" % (type(e).__name__, e)
+    maximas(todos)
+    omitidos = fallas
+    return todos
+
+
+def leer_linux():
+    """Raw data of every USB device on Linux, from /sys: ({path: device}, {path: error}).
+    A device whose files cannot be understood is left out and reported, the rest is read."""
+    todos, fallas = {}, {}
     base = ruta("sys/bus/usb/devices")
     byid = mapa_byid()
     uso = quien_lo_usa()
     try:
         nombres = os.listdir(base)
     except OSError:
-        return todos
+        return todos, fallas
     for n in nombres:
         if ":" in n or not re.match(r"^(usb\d+|\d+-[\d.]+)$", n):
             continue
-        dd = os.path.realpath(os.path.join(base, n))
-        vid, pid = leer(os.path.join(dd, "idVendor")), leer(os.path.join(dd, "idProduct"))
-        if not vid and not n.startswith("usb"):
-            continue    # still being set up by Linux: it will show on the next pass, complete
-        serie = leer(os.path.join(dd, "serial"))
-        d = {
-            "ruta": n,
-            "raiz": n.startswith("usb"),
-            "vidpid": "%s:%s" % (vid, pid),
-            "fabricante": leer(os.path.join(dd, "manufacturer")),
-            "producto": leer(os.path.join(dd, "product")),
-            "serie_completa": serie,
-            "serie": ("…" + serie[-4:]) if len(serie) > 4 else serie,
-            "clase": leer(os.path.join(dd, "bDeviceClass")),
-            "velocidad": leer(os.path.join(dd, "speed")),
-            "velocidad_mas": False,
-            "bcd": bcd_de(leer(os.path.join(dd, "version"))),
-            "consumo": leer(os.path.join(dd, "bMaxPower")),
-            "removable": leer(os.path.join(dd, "removable")) or "unknown",
-            "autoalimentado": bool(int(leer(os.path.join(dd, "bmAttributes")) or "0", 16) & 0x40),
-            "interfaces": interfaces(dd, n),
-        }
-        d["capaz"], d["capaz_mas"] = capaz_linux(dd, d["bcd"], d["velocidad"])
-        d["puerto_hs"] = None    # Linux: comes from the speed of the parent (see maximas)
-        d["ttys"] = sorted({t for i in d["interfaces"] for t in i["ttys"]})
-        d["drivers"] = sorted({i["driver"] for i in d["interfaces"] if i["driver"]})
-        d["byid_crudo"] = [byid[t] for t in d["ttys"] if t in byid]
-        d["byid"] = [enmascarar(b, serie) for b in d["byid_crudo"]]
-        d["uso"] = [{"tty": t, "pid": p, "comando": c} for t in d["ttys"] for p, c in uso.get(t, [])]
-        todos[n] = completar(d, alias, ocultar, propios)
-    maximas(todos)
-    return todos
+        try:
+            d = leer_dispositivo_linux(base, n, byid, uso)
+        except Exception as e:      # noqa: BLE001 -- reported on the page; the rest of the tree is read
+            fallas[n] = "%s: %s" % (type(e).__name__, e)
+            continue
+        if d is not None:
+            todos[n] = d
+    return todos, fallas
+
+
+def leer_dispositivo_linux(base, n, byid, uso):
+    """One device from /sys/bus/usb/devices/n, or None if Linux is still setting it up."""
+    dd = os.path.realpath(os.path.join(base, n))
+    vid, pid = leer(os.path.join(dd, "idVendor")), leer(os.path.join(dd, "idProduct"))
+    if not vid and not n.startswith("usb"):
+        return None    # still being set up by Linux: it will show on the next pass, complete
+    serie = leer(os.path.join(dd, "serial"))
+    d = {
+        "ruta": n,
+        "raiz": n.startswith("usb"),
+        "vidpid": "%s:%s" % (vid, pid),
+        "fabricante": leer(os.path.join(dd, "manufacturer")),
+        "producto": leer(os.path.join(dd, "product")),
+        "serie_completa": serie,
+        "serie": ("…" + serie[-4:]) if len(serie) > 4 else serie,
+        "clase": leer(os.path.join(dd, "bDeviceClass")),
+        "velocidad": leer(os.path.join(dd, "speed")),
+        "velocidad_mas": False,
+        "bcd": bcd_de(leer(os.path.join(dd, "version"))),
+        "consumo": leer(os.path.join(dd, "bMaxPower")),
+        "removable": leer(os.path.join(dd, "removable")) or "unknown",
+        "autoalimentado": bool(int(leer(os.path.join(dd, "bmAttributes")) or "0", 16) & 0x40),
+        "interfaces": interfaces(dd, n),
+    }
+    d["capaz"], d["capaz_mas"] = capaz_linux(dd, d["bcd"], d["velocidad"])
+    d["puerto_hs"] = None    # Linux: comes from the speed of the parent (see maximas)
+    d["ttys"] = sorted({t for i in d["interfaces"] for t in i["ttys"]})
+    d["drivers"] = sorted({i["driver"] for i in d["interfaces"] if i["driver"]})
+    d["byid_crudo"] = [byid[t] for t in d["ttys"] if t in byid]
+    d["byid"] = [enmascarar(b, serie) for b in d["byid_crudo"]]
+    d["uso"] = [{"tty": t, "pid": p, "comando": c} for t in d["ttys"] for p, c in uso.get(t, [])]
+    return d
 
 
 def bcd_de(texto):
@@ -363,8 +394,16 @@ def maximas(todos):
         d["lento"] = bool(m and act and act < m)
 
 
-def completar(d, alias, ocultar, propios):
-    """Fields computed the same way on every system: type, chip, identity, names, family."""
+def serie_util(serie):
+    """The serial if it can tell units apart, "" otherwise. Some chips report the same placeholder serial on
+    every unit (Holtek: "0000", CP2102 on cheap boards: "0001"); real serials are longer (RP2040, Mega 16U2,
+    FTDI: 8 characters or more)."""
+    return serie if len(serie) >= 6 and not re.fullmatch(r"(.)\1*", serie) else ""
+
+
+def completar(d, alias, ocultar, propios, repetidas=frozenset()):
+    """Fields computed the same way on every system: type, chip, identity, names, family.
+    "repetidas": serials seen on more than one device right now (those are recognized by location)."""
     n, serie = d["ruta"], d["serie_completa"]
     d["serie"] = ("…" + serie[-4:]) if len(serie) > 4 else serie
     d["tipo"] = "raiz" if d["raiz"] else tipo_de(d)
@@ -372,11 +411,10 @@ def completar(d, alias, ocultar, propios):
     if d["vidpid"] == "2e8a:0003" and not d["ttys"] and any(i["clase"] == "08" for i in d["interfaces"]):
         d["chip"] = "RP2040 en modo carga (BOOTSEL)"
     # How the device is recognized, to remember the name the owner gives it:
-    # by serial number if it has one (works on any connector); otherwise by model (VID:PID + product).
-    # Some chips report the same placeholder serial on every unit (Holtek: "0000", CP2102 on cheap
-    # boards: "0001"): it cannot tell units apart, so it is treated as "no serial".
-    # Real serials are longer (RP2040, Mega 16U2, FTDI: 8 characters or more).
-    unica = serie if len(serie) >= 6 and not re.fullmatch(r"(.)\1*", serie) else ""
+    # by serial number if it has a useful one (works on any connector); otherwise by model and location.
+    # A placeholder serial (see serie_util) or one shared right now by two devices counts as "no serial".
+    d["serie_repetida"] = bool(serie_util(serie)) and serie in repetidas
+    unica = "" if d["serie_repetida"] else serie_util(serie)
     d["clave"] = ("serie:" + unica) if unica else ("modelo:%s|%s" % (d["vidpid"], d["producto"]))
     # Without a useful serial, the location (connector or hub port) is the only way to tell two identical boards apart
     d["lugar"] = "" if unica else "lugar:%s|%s@%s" % (d["vidpid"], d["producto"], n)
@@ -401,6 +439,8 @@ def completar(d, alias, ocultar, propios):
         d["familia"] = fam if (d["chip"] and fam != "otro") else d["tipo"]
     return d
 
+
+omitidos = {}   # last read: {path: error} of devices that could not be read (shown on the page)
 
 BANCO = "banco.local.json"   # bench data noted by the owner (kept out of git)
 # Expected shape of each section; a section with another shape makes the file "damaged"
@@ -657,7 +697,7 @@ def padre_de(n):
 
 
 def es_superspeed(d):
-    """True for the USB 3 half of a hub (SuperSpeed: 5000 Mb/s or more, or hub protocol 3)."""
+    """True for the USB 3 controller of a hub (SuperSpeed: 5000 Mb/s or more, or hub protocol 3)."""
     if d.get("superspeed"):
         return True
     m = re.search(r"\d+", d.get("velocidad") or "")
@@ -665,10 +705,10 @@ def es_superspeed(d):
 
 
 def gemelos(todos):
-    """USB 3 hubs are two hubs inside one box: a USB 3 half and a USB 2 half, each on its own bus.
-    Returns {path of the USB 3 half: path of the USB 2 half}, so both are shown as one hub.
-    Linux: the hub ports of one half point to the other half ("peer"). Windows: both halves share
-    the same ContainerId."""
+    """A USB 3 hub has two controllers inside, a USB 3 one and a USB 2 one, both wired to every port,
+    and each seen on its own bus. Returns {path of the USB 3 controller: path of the USB 2 controller},
+    so both are shown as one hub. Linux: the hub ports of one controller point to the other's ("peer").
+    Windows: both share the same ContainerId."""
     hubs = {n: d for n, d in todos.items() if d["tipo"] == "hub" and not d["raiz"]}
     pares = {}
     if ES_WINDOWS:
@@ -736,23 +776,23 @@ def externos(todos):
                 if c:
                     v["padre"] = "con:" + c
             visibles[n] = v
-    # One USB 3 hub = one card: the USB 2 half stays (it is there on any port, so its name is kept),
-    # the USB 3 half is hidden and what is plugged into it hangs from the USB 2 half.
+    # One USB 3 hub = one card: the USB 2 controller's path stays (it is there on any port, so its name
+    # is kept), the USB 3 controller is hidden and what works through it hangs from the same card.
     for ss, hs in gemelos(todos).items():
         if ss in visibles and hs in visibles:
-            mitad = visibles.pop(ss)
+            ctrl3 = visibles.pop(ss)
             visibles[hs]["usb3"] = True
             visibles[hs]["gemelo"] = ss
-            visibles[hs]["nombre_sistema"] = mitad.get("nombre_sistema") or visibles[hs].get("nombre_sistema")
-            # the card shows the speeds of the hub's USB 3 half
-            # (top and now); the USB 2 half's go to the detail. A USB 2 half tops at 480 Mb/s: Windows
-            # may flag it "SuperSpeed capable" because it is in the same box as the USB 3 half.
+            visibles[hs]["nombre_sistema"] = ctrl3.get("nombre_sistema") or visibles[hs].get("nombre_sistema")
+            # the card shows the speeds of the hub's USB 3 controller (top and now); the USB 2
+            # controller's go to the detail. The USB 2 controller tops at 480 Mb/s: Windows may flag it
+            # "SuperSpeed capable" because it is in the same box as the USB 3 one.
             h2 = visibles[hs]
             h2["velocidad_usb2"] = h2.get("velocidad", "")
             h2["velocidad_usb2_maxima"] = "480" if _num(h2.get("velocidad_maxima")) >= 480 else h2.get("velocidad_maxima", "")
             for k in ("velocidad", "velocidad_mas", "velocidad_maxima", "velocidad_maxima_mas", "lento"):
-                if mitad.get("velocidad"):
-                    h2[k] = mitad.get(k)
+                if ctrl3.get("velocidad"):
+                    h2[k] = ctrl3.get(k)
             for x in visibles.values():
                 if x["padre"] == ss:
                     x["padre"] = hs
@@ -771,13 +811,18 @@ def externos(todos):
         return sum(mA(h["consumo"]) + (consumo_total(h["ruta"]) if h["tipo"] == "hub" and h["alimentacion"] != "externa" else 0)
                    for h in debajo(n))
 
+    # What a PC port gives: 500 mA at USB 2.0, 900 mA at USB 3 speed (USB 2.0 and USB 3.2 specs). The hub's
+    # own speed tells which: on a joined USB 3 hub it is its USB 3 controller's.
     for n, v in visibles.items():
         v["aviso"] = ""
         v["consumo_debajo"] = 0
+        v["limite_puerto"] = 0
         if v["tipo"] == "hub":
             v["consumo_debajo"] = consumo_total(n)
-            if v["alimentacion"] != "externa" and v["consumo_debajo"] > 500:
-                v["aviso"] = "lo conectado pide %d mA y un puerto USB 2.0 da 500 mA" % v["consumo_debajo"]
+            v["limite_puerto"] = 900 if _num(v.get("velocidad")) >= 5000 else 500
+            if v["alimentacion"] != "externa" and v["consumo_debajo"] > v["limite_puerto"]:
+                v["aviso"] = "lo conectado pide %d mA y un puerto %s da %d mA" % (
+                    v["consumo_debajo"], "USB 3" if v["limite_puerto"] > 500 else "USB 2.0", v["limite_puerto"])
     # the PC connectors, empty ones included
     datos = seccion(cargar_banco(), "conectores").get(maquina(), {})
     datos = datos if isinstance(datos, dict) else {}
@@ -845,7 +890,7 @@ def guardar_nombre(ruta_usb, nombre, huella=None):
             # removed, so an identical board does not show up with this name
             clave = d["lugar"]
             nombres.pop(d["clave"], None)
-            if d["serie_completa"]:
+            if d["serie_completa"] and not d["serie_repetida"]:     # a shared serial's name belongs to no single board
                 nombres.pop("serie:" + d["serie_completa"], None)
         if nombre:
             nombres[clave] = nombre
@@ -889,16 +934,18 @@ class Vigia:
         self.recientes = {}   # own id ("rec:path@ms") -> (device, unplug time)
         self.pendientes = {}  # path -> (plug time, seconds): new devices waiting for the system to finish
         self.historial = []   # (time, kind, text)
+        self.omitidos = {}    # devices the last read could not understand: {path: error}
 
     def paso(self):
         """Reads the USB tree once, compares with the previous read and returns the events (alta=plugged, baja=unplugged, cambio=changed, olvido=forgotten, historial=history line)."""
         nuevo = externos(escanear())
+        self.omitidos = dict(omitidos)
         ahora = time.time()
         hora = time.strftime("%H:%M:%S")
         eventos = []
         # another device in the same place between two reads = old one unplugged + new one plugged
         cambiados = {n for n in nuevo.keys() & self.actual.keys() if nuevo[n].get("huella") != self.actual[n].get("huella")}
-        # the USB 3 half of a hub that was briefly shown alone and is now joined to its USB 2 half:
+        # the USB 3 controller of a hub that was briefly shown alone and is now joined to its USB 2 one:
         # it was not unplugged, so it leaves no grey card and no history line
         unidos = {v.get("gemelo") for v in nuevo.values() if v.get("gemelo")}
         for n in (self.actual.keys() - nuevo.keys()) | cambiados:
@@ -957,7 +1004,8 @@ class Vigia:
             x["desde"] = time.strftime("%H:%M:%S", time.localtime(t))
             rec.append(x)
         return {"dispositivos": list(self.actual.values()), "recientes": rec, "historial": self.historial[-60:],
-                "nombres_usados": nombres_usados(), "aviso_sistema": sistema()}
+                "nombres_usados": nombres_usados(), "aviso_sistema": sistema(),
+                "omitidos": self.omitidos, "maquina": maquina()}
 
 
 def texto_corto(d):

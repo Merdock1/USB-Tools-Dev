@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import nucleo
 
+MAX_CUERPO = 16384      # largest save the page sends (bytes); anything bigger is refused
+
 
 class Estado:
     """Shared server state: the USB watcher, the last snapshot and the open pages waiting for updates."""
@@ -30,7 +32,7 @@ class Estado:
         self.ultima = None
         self.forzar = False
         # State of the reading, shown at the top of the page: "ok", or "error" since "desde" (last good read: "ultimo_ok")
-        self.monitor = {"estado": "esperando", "ultimo_ok": "", "desde": "", "error": ""}
+        self.monitor = {"estado": "esperando", "ultimo_ok": "", "desde": "", "error": "", "omitidos": {}}
 
     def bucle(self, periodo):
         """Every "periodo" seconds reads the USB tree; on changes, sends the new snapshot to every open page.
@@ -61,9 +63,14 @@ class Estado:
             if nuevo:
                 self.enviar(dict(self.ultima, eventos=[], monitor=dict(self.monitor)))
             return
-        volvio = self.monitor["estado"] != "ok"
-        self.monitor.update(estado="ok", ultimo_ok=hora, desde="", error="")
-        if eventos or self.ultima is None or self.forzar or volvio:
+        # "parcial": the tree was read but some device could not be understood (it is left out)
+        estado = "parcial" if foto.get("omitidos") else "ok"
+        cambio = self.monitor["estado"] != estado or self.monitor.get("omitidos") != foto.get("omitidos")
+        if cambio and estado == "parcial":
+            print("usbmap: no se pudieron leer: %s" % "; ".join("%s (%s)" % kv for kv in sorted(foto["omitidos"].items())),
+                  file=sys.stderr)
+        self.monitor.update(estado=estado, ultimo_ok=hora, desde="", error="", omitidos=foto.get("omitidos", {}))
+        if eventos or self.ultima is None or self.forzar or cambio:
             self.forzar = False
             foto["eventos"] = [{"tipo": t, "ruta": d["ruta"]} for t, d, _ in eventos]
             foto["monitor"] = dict(self.monitor)
@@ -137,14 +144,26 @@ def manejador(estado):
             # Only from our own page: the X-Usbmap header forces a browser to ask for permission
             # (CORS) before sending it from another site, and this server never grants it.
             """Saves what is noted from the page: device name, hub power, connector shape/name/order."""
+            # The body is read before any answer, even a refusal: closing a connection with unread data
+            # makes Windows reset it, and the other side may then never see the answer.
+            try:
+                largo = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                largo = -1
+            if not 0 <= largo <= MAX_CUERPO:
+                if MAX_CUERPO < largo <= 1 << 20:
+                    self.rfile.read(largo)          # read and dropped, for the same reason
+                self.close_connection = True
+                self.send_error(413 if largo > MAX_CUERPO else 400)
+                return
+            cuerpo = self.rfile.read(largo) if largo else b""
             if not self.host_propio():
                 return
             if self.path not in ("/alimentacion", "/conector", "/orden", "/nombre") or self.headers.get("X-Usbmap") != "1":
                 self.send_error(403)
                 return
             try:
-                largo = min(int(self.headers.get("Content-Length", "0")), 1000)
-                datos = json.loads(self.rfile.read(largo) or b"{}")
+                datos = json.loads(cuerpo or b"{}")
                 if self.path == "/orden":
                     nucleo.guardar_orden(datos.get("lista"))
                 elif self.path == "/nombre":
@@ -227,12 +246,14 @@ border-radius:10px;padding:8px 12px;cursor:pointer;transition:box-shadow .3s, op
 .idioma{margin-left:auto;display:inline-flex;gap:2px}
 .idioma button{font:inherit;font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
 .idioma button.on{background:var(--texto);color:var(--fondo);border-color:var(--texto)}
+.etq.rep{color:var(--aviso);border-color:color-mix(in srgb,var(--aviso) 45%,transparent)}
 .etq.uso{color:var(--rojo);border-color:color-mix(in srgb,var(--rojo) 45%,transparent)}
 .etq.av{color:var(--aviso);border-color:color-mix(in srgb,var(--aviso) 45%,transparent)}
 .alim{font-size:11px;color:var(--suave);display:inline-flex;align-items:center;gap:4px}
 .alim button{font:inherit;font-size:11px;padding:1px 8px;border-radius:9px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
 .alim button:hover{border-color:var(--linea);color:var(--texto)}
 .alim button.on{color:var(--fondo);background:var(--texto);border-color:var(--texto)}
+.alim .sc{color:var(--aviso);font-style:normal}
 .mover{display:inline-flex;gap:2px}
 .mover button{font-size:10px;line-height:1;padding:3px 5px;border-radius:5px;border:1px solid var(--borde);background:var(--panel2);color:var(--suave);cursor:pointer}
 .mover button:hover{color:var(--texto);border-color:var(--linea)}
@@ -286,11 +307,12 @@ main{grid-template-columns:minmax(0,1280px) 340px;justify-content:start}
 .nodo:has(.mover) .alim{margin-left:auto}
 /* specs: type, top speed and current speed, same columns on every card (aligned to the right edge) */
 .cab .tty{order:49;margin-left:auto}
-.cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{background:none;border:none;padding:0;font-size:13px;white-space:nowrap}
+.cab .etq.tipo,.cab .etq.mx,.cab .etq.ah,.cab .etq.ma{background:none;border:none;padding:0;font-size:13px;white-space:nowrap}
 .cab .etq.tipo{order:50;margin-left:auto;width:130px;color:var(--tipo);font-weight:500}
 .cab .tty~.etq.tipo{margin-left:12px}
 .cab .etq.mx{order:51;width:250px}
-.cab .etq.ah{order:52;width:150px}
+.cab .etq.ah{order:52;width:130px}
+.cab .etq.ma{order:53;width:140px}
 .cab .etq i{font-style:normal;font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--suave);margin-right:4px}
 .cab .etq b{font-weight:600;color:var(--texto);font-variant-numeric:tabular-nums}
 .cab .etq.g1 b{color:var(--g1)} .cab .etq.g2 b{color:var(--g2)} .cab .etq.g3 b{color:var(--g3)} .cab .etq.g4 b{color:var(--g4)}
@@ -303,9 +325,9 @@ main{grid-template-columns:minmax(0,1280px) 340px;justify-content:start}
 .cab .etq.av:not(.ah)::before{content:"⚠ "}
 .nodo:has(.lentoav,.etq.av:not(.ah)){border-color:color-mix(in srgb,var(--aviso) 60%,transparent);border-left-color:var(--c);background:color-mix(in srgb,var(--aviso) 5%,var(--panel))}
 /* narrow cards (small window, deep in the tree): the specs follow the name instead of fixed columns */
-@container (max-width:900px){
+@container (max-width:1100px){
  .cab .tty,.cab .etq.tipo,.cab .tty~.etq.tipo{margin-left:0}
- .cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{width:auto;margin-right:10px}
+ .cab .etq.tipo,.cab .etq.mx,.cab .etq.ah,.cab .etq.ma{width:auto;margin-right:10px}
  .copiar{margin-left:auto}
 }
 aside h2{display:flex;justify-content:space-between}
@@ -321,11 +343,11 @@ aside h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
 <script>
 const A=document.getElementById('arbol'),H=document.getElementById('hist');
 // Page language: Spanish texts are the keys; EN holds the English version.
-const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting…','Historial':'History',
+const EN={'Mapa USB':'USB map','pide':'draws','consumo':'power','lo que declara consumir lo conectado debajo, y lo que da el puerto de la PC':'what the devices below declare they draw, and what the PC port gives','conectando…':'connecting…','Historial':'History',
  'De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo':
  'From the PC outwards · click the name to copy it · click the rest of the card for details · click a value to copy it',
  'máx':'max','ahora':'now','sin dato':'unknown','o más':'or more','más lento de lo que puede':'slower than it can go',
- 'mitad USB 2 del hub':'hub USB 2 half','para lo que es USB 2 o 1.1':'for USB 2 or 1.1 devices','velocidad actual en esta PC':'current speed on this PC','velocidad máxima del aparato':'device top speed',
+ 'controlador USB 2 del hub':"hub's USB 2 controller",'para lo que es USB 2 o 1.1':'for USB 2 or 1.1 devices','velocidad actual en esta PC':'current speed on this PC','velocidad máxima del aparato':'device top speed',
  'Va más lento de lo que puede. Suele ser el puerto o el hub; también puede ser el cable.':'It works slower than it can. Usually the port or the hub; it can also be the cable.',
  'Conector':'Connector','vacío':'empty','en uso':'in use','Hub nivel':'Hub level','Puerto':'Port',
  'en vivo · solo lectura, no abre los puertos':'live · read-only, never opens the ports','sin conexión con web.py':'no connection with web.py',
@@ -337,7 +359,7 @@ const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting�
  'La velocidad real del conector la da el fabricante de la PC; el controlador puede llegar a más.':'The real speed of the connector comes from the PC maker; the controller may support more.',
  'unidad':'unit','alimentación':'power','externa':'external','De dónde toma energía este hub (lo anotás vos; el hub ':'Where this hub takes power from (you note it; the hub ',
  'declara tener fuente propia':'declares its own power supply','declara tomarla del USB':'declares it takes it from USB',
- 'lo conectado pide':'devices below draw','y un puerto USB 2.0 da 500 mA':'and a USB 2.0 port gives 500 mA',
+ 'lo conectado pide':'devices below draw','y un puerto':'and a','da':'port gives','sin confirmar':'not confirmed',
  'desconectado':'unplugged','El sistema no sabe si este conector es externo':'The system does not know if this connector is external','conector ?':'connector ?',
  'nombre del sistema':'system name','puerto':'port','ruta USB':'USB path','(conector de la PC)':'(PC connector)','fabricante':'manufacturer','producto':'product',
  'serie':'serial','consumo declarado':'declared power','el hub declara':'hub declares','fuente propia (no confiable)':'own power supply (not trusted)','toma energía del USB':'takes power from USB',
@@ -351,15 +373,17 @@ const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting�
  'la lectura de los USB falla desde':'reading the USB ports fails since','última lectura buena':'last good read','ninguna':'none',
  'banco.local.json está dañado: no se guardó para no perder datos (ver README)':'banco.local.json is damaged: nothing was saved, so nothing is lost (see README)',
  'en ese puerto ahora hay otro dispositivo: no se guardó el nombre':'another device is on that port now: the name was not saved',
- 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data','evento':'event','eventos':'events',
+ 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data','evento':'event','eventos':'events','en vivo':'live','aparato no se pudo leer':'device could not be read','aparatos no se pudieron leer':'devices could not be read',
+ 'serie repetida':'repeated serial','Otro aparato conectado tiene la misma serie (chips clonados): se reconoce por el lugar.':'Another plugged-in device has the same serial (cloned chips): it is recognized by its location.',
+ 'Su serie está repetida en otro aparato conectado (chips clonados): el nombre queda para este conector. Si la movés de lugar, hay que volver a ponérselo.':'Its serial is repeated on another plugged-in device (cloned chips): the name stays with this connector. If you move it, name it again.',
  'STM32 en modo carga (HID de WeAct)':'STM32 in bootloader mode (WeAct HID)','STM32 en modo carga (DFU)':'STM32 in bootloader mode (DFU)','RP2040 en modo carga (BOOTSEL)':'RP2040 in bootloader mode (BOOTSEL)'};
 let IDIOMA='es';
 try{IDIOMA=localStorage.getItem('usbmap_idioma')||((navigator.language||'').toLowerCase().startsWith('es')?'es':'en')}catch(e){IDIOMA=(navigator.language||'').toLowerCase().startsWith('es')?'es':'en'}
 const T=s=>IDIOMA==='en'&&EN[s]!==undefined?EN[s]:s;
 // Header, legend and language buttons, in the current language.
+let MAQUINA='';
 function cabecera(){
- document.documentElement.lang=IDIOMA;document.title=T('Mapa USB del banco');
- titulo.textContent=T('Mapa USB del banco');thist.textContent=T('Historial');
+ document.documentElement.lang=IDIOMA;document.title=titulo.textContent=T('Mapa USB')+(MAQUINA?' '+MAQUINA:'');thist.textContent=T('Historial');
  ayuda.textContent=T('De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo');
  const b=v=>`<b style="color:var(--${v})">●</b>`;
  ref.innerHTML=`${T('Conector')} ${b('libre')}${T('vacío')} ${b('ocupado')}${T('en uso')} · ${T('Hub nivel')} ${[1,2,3,4,5].map(n=>b('h'+n)+n).join(' ')} · ${T('Puerto')} ${[1,2,3,4,5,6,7].map(n=>b('p'+n)+n).join(' ')}`;
@@ -373,7 +397,10 @@ function estadoLectura(){
  const m=ultimaFoto.monitor;if(!conectado)return;
  if(m&&m.estado==='error'){punto.className='falla';txt.dataset.e='';
   txt.textContent=`${T('la lectura de los USB falla desde')} ${m.desde} · ${T('última lectura buena')} ${m.ultimo_ok||T('ninguna')} · ${m.error}`}
- else{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e)}}
+ else if(m&&m.estado==='parcial'){const o=Object.keys(m.omitidos||{});punto.className='falla';txt.dataset.e='';
+  txt.textContent=`${T('en vivo')} · ${o.length} ${T(o.length===1?'aparato no se pudo leer':'aparatos no se pudieron leer')} (${o.join(', ')})`;
+  txt.title=Object.entries(m.omitidos).map(([r,e])=>r+': '+e).join('\n')}
+ else{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e);txt.title=''}}
 const filas=new Map(), firmas=new Map(), abiertos=new Set();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ICO={
@@ -397,6 +424,11 @@ function gen(s,mas){const v=+s;if(!v)return T('sin dato');const g=v<=1.5?'USB 1.
 // The two speed tags of a device: top (generation) and now (on this PC); amber when it works slower than it can.
 // Color of a speed by USB generation: 1.x grey, 2.0 lilac, 3 Gen 1 blue (like USB 3 port plastics), 10 Gb/s or more teal.
 function gcol(v){v=+v||0;return !v?'':v<=12?'g1':v<=480?'g2':v<10000?'g3':'g4'}
+// Power: what the device declares; on a hub, what hangs below it and what its PC port gives.
+function etqMa(d){if(d.reciente)return[];
+ if(d.tipo==='hub')return[`<span class="etq ma" title="${T('lo que declara consumir lo conectado debajo, y lo que da el puerto de la PC')}"><i>${T('pide')}</i> <b>${d.consumo_debajo||0}${d.alimentacion!=='externa'&&d.limite_puerto?' / '+d.limite_puerto:''} mA</b></span>`];
+ const m=parseInt(d.consumo,10);
+ return[`<span class="etq ma" title="${T('consumo declarado')}"><i>${T('consumo')}</i> <b>${isNaN(m)?T('sin dato'):m+' mA'}</b></span>`]}
 function etqVel(d){if(!d.velocidad&&!d.velocidad_maxima)return[];
  const lento=T('Va más lento de lo que puede. Suele ser el puerto o el hub; también puede ser el cable.');
  return[`<span class="etq mx ${gcol(d.velocidad_maxima)}" title="${T('velocidad máxima del aparato')}"><i>${T('máx')}</i> <b>${esc(gen(d.velocidad_maxima,d.velocidad_maxima_mas))}</b></span>`,
@@ -443,23 +475,24 @@ function cuerpo(d){
  et.push(`<span class="etq tipo">${esc(TIPO(d.tipo))}</span>`);
  if(FAMILIAS.includes(d.familia))et.push(`<span class="etq f">${esc(T(NOMBRE_FAMILIA[d.familia]))}</span>`);
  if(d.chip&&d.chip!==tit)et.push(`<span class="etq">${esc(T(d.chip))}</span>`);
- et.push(...etqVel(d));
+ et.push(...etqVel(d),...etqMa(d));
  if(d.tipo==='hub'&&!d.reciente)et.push(`<span class="alim" title="${T('De dónde toma energía este hub (lo anotás vos; el hub ')}${T(d.autoalimentado?'declara tener fuente propia':'declara tomarla del USB')})">${T('alimentación')}
-   <button data-v="pc" class="${d.alimentacion==='pc'?'on':''}">PC</button><button data-v="externa" class="${d.alimentacion==='externa'?'on':''}">${T('externa')}</button></span>`);
+   <button data-v="pc" class="${d.alimentacion==='pc'?'on':''}">PC</button><button data-v="externa" class="${d.alimentacion==='externa'?'on':''}">${T('externa')}</button>${d.alimentacion?'':`<i class="sc">${T('sin confirmar')}</i>`}</span>`);
+ if(d.serie_repetida)et.push(`<span class="etq rep" title="${T('Otro aparato conectado tiene la misma serie (chips clonados): se reconoce por el lugar.')}">${T('serie repetida')}</span>`);
  if(d.uso&&d.uso.length)et.push(`<span class="etq uso">${T('en uso')}: ${esc(d.uso.map(u=>u.comando).join(', '))}</span>`);
- if(d.aviso)et.push(`<span class="etq av">${esc(T('lo conectado pide')+' '+d.consumo_debajo+' mA '+T('y un puerto USB 2.0 da 500 mA'))}</span>`);
+ if(d.aviso)et.push(`<span class="etq av">${esc(T('lo conectado pide')+' '+d.consumo_debajo+' mA '+T('y un puerto')+' '+(d.limite_puerto>500?'USB 3':'USB 2.0')+' '+T('da')+' '+d.limite_puerto+' mA')}</span>`);
  if(d.desde)et.push(`<span class="etq">${T('desconectado')} ${esc(d.desde)}</span>`);
  if(d.removable==='unknown'&&d.padre==='pc')et.push(`<span class="etq" title="${T('El sistema no sabe si este conector es externo')}">${T('conector ?')}</span>`);
  const tty=d.ttys&&d.ttys.length?`<span class="tty">${d.ttys.map(t=>esc(pto(t))).join(' ')}</span>`:'';
  const dl=[[T('nombre del sistema'),d.nombre&&d.nombre!==d.nombre_sistema?d.nombre_sistema:''],
   [T('puerto'),(d.ttys||[]).map(pto).join(' ')],[T('unidad'),d.unidad],
   [T('ruta USB'),(d.ruta_usb||d.ruta)+(d.conector?' '+T('(conector de la PC)'):'')],['VID:PID',d.vidpid],[T('fabricante'),d.fabricante],[T('producto'),d.producto],
-  [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('velocidad máxima del aparato'),d.velocidad||d.velocidad_maxima?gen(d.velocidad_maxima,d.velocidad_maxima_mas):''],[T('velocidad actual en esta PC'),d.velocidad||d.velocidad_maxima?(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))+(d.lento?' · '+T('más lento de lo que puede'):''):''],[T('mitad USB 2 del hub'),d.velocidad_usb2?T('máx')+' '+gen(d.velocidad_usb2_maxima)+' · '+T('ahora')+' '+vel(d.velocidad_usb2)+' · '+T('para lo que es USB 2 o 1.1'):''],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
+  [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('velocidad máxima del aparato'),d.velocidad||d.velocidad_maxima?gen(d.velocidad_maxima,d.velocidad_maxima_mas):''],[T('velocidad actual en esta PC'),d.velocidad||d.velocidad_maxima?(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))+(d.lento?' · '+T('más lento de lo que puede'):''):''],[T('controlador USB 2 del hub'),d.velocidad_usb2?T('máx')+' '+gen(d.velocidad_usb2_maxima)+' · '+T('ahora')+' '+vel(d.velocidad_usb2)+' · '+T('para lo que es USB 2 o 1.1'):''],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
   [T('en uso'),(d.uso||[]).map(u=>u.tty+': '+u.comando+' (pid '+u.pid+')').join(', ')]].filter(x=>x[1]);
  return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(String(tit).trim())}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
   <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>${d.nota?`<div class="nota">${esc(d.nota)}</div>`:''}
   ${d.reciente?'':`<div class="nombre">${T('nombre')} <input maxlength="40" autocomplete="off" placeholder="${esc(d.nombre_sistema)}" value="${esc(d.nombre_usuario)}"><button>${T('guardar')}</button></div>
-  <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
+  <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':d.serie_repetida?'Su serie está repetida en otro aparato conectado (chips clonados): el nombre queda para este conector. Si la movés de lugar, hay que volver a ponérselo.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
 }
 // Orders the list as a tree (parent before children) and computes the tree guide lines.
 function orden(lista){
@@ -519,6 +552,7 @@ function editando(f){const a=document.activeElement;
  return !!(a&&f.contains(a)&&a.matches('input,textarea'))||!!f.querySelector('input[data-sucio]')}
 // Draws the received snapshot. Only redraws the cards that changed, so nothing flickers.
 function pintar(foto,eventos){
+ if((foto.maquina||'')!==MAQUINA){MAQUINA=foto.maquina||'';cabecera()}
  ultimaFoto=foto;
  thist.innerHTML=T('Historial')+`<span class="n">${foto.historial.length} ${T(foto.historial.length===1?'evento':'eventos')}</span>`;
 

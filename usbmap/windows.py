@@ -47,19 +47,21 @@ def _guid(texto):
 # Product name exactly as the device reports it over USB (what Linux calls "product")
 BUS_REPORTED_DESC = DEVPROPKEY(_guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"), 4)
 DEVPROP_TYPE_STRING = 0x12
-# Physical device a node belongs to. A USB 3 hub shows up twice (its USB 3 half and its USB 2 half, on
-# two root ports of the PC); both halves share this id, which tells they come from the same connector.
+# Physical device a node belongs to. A USB 3 hub shows up twice (its USB 3 controller and its USB 2
+# controller, on two root ports of the PC); both share this id, which tells they come from the same connector.
 CONTAINER_ID = DEVPROPKEY(_guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), 2)
 DEVPROP_TYPE_GUID = 0x0D
 CONTENEDOR_PC = "00000000-0000-0000-ffff-ffffffffffff"   # id Windows gives to everything built into the PC
 
 # Asking a hub about its ports (what the "USB View" tool of Windows does). Only the hub is opened, never
-# the device on the port: nothing is sent to the device, it is not reset.
+# the device on the port, and it is never reset. For the declared power the hub reads the device's
+# configuration descriptor: the same standard request Windows makes when the device is plugged in.
 GUID_HUB = "f18a0e88-c30c-11d0-8815-00a0c906bed8"          # GUID_DEVINTERFACE_USB_HUB
 IOCTL_NODE_INFORMATION = 0x220408                          # USB_GET_NODE_INFORMATION: number of ports
 IOCTL_CONNECTION_INFORMATION_EX = 0x220448                 # speed of what is on a port
 IOCTL_PORT_CONNECTOR_PROPERTIES = 0x220458                 # user connector? Type-C? its USB 3/USB 2 pair
 IOCTL_CONNECTION_INFORMATION_EX_V2 = 0x22045C              # USB 3 Gen 1 or faster (SuperSpeedPlus)
+IOCTL_GET_DESCRIPTOR_FROM_NODE_CONNECTION = 0x220410       # a descriptor of what is on a port
 VELOCIDADES = {0: "1.5", 1: "12", 2: "480", 3: "5000"}     # USB_DEVICE_SPEED -> Mb/s, as Linux writes it
 
 _cm = None
@@ -193,6 +195,24 @@ class Hub:
             else:
                 datos["capaz"] = "no"
         return datos
+
+    def consumo(self, puerto, velocidad):
+        """Power that what is on a port declares (bMaxPower of its configuration descriptor), like Linux's
+        sysfs: ("500mA", declares itself self-powered) or ("", False). It is what the device declares,
+        not a measure. The hub asks the device for the descriptor, the same standard request Windows
+        makes when it is plugged in and that "USB View" makes."""
+        # USB_DESCRIPTOR_REQUEST: ConnectionIndex (4) + SetupPacket (8: bmRequest 0x80, bRequest 6 =
+        # GET_DESCRIPTOR, wValue = configuration descriptor 2 << 8, wIndex 0, wLength 9) + room for the answer
+        pedido = (puerto.to_bytes(4, "little") + bytes([0x80, 6]) + (0x0200).to_bytes(2, "little")
+                  + bytes(2) + (9).to_bytes(2, "little") + bytes(9))
+        r = self.pedir(IOCTL_GET_DESCRIPTOR_FROM_NODE_CONNECTION, pedido, len(pedido))
+        if not r or len(r) < 21 or r[13] != 2:          # bDescriptorType 2 = configuration
+            return "", False
+        cfg = r[12:21]
+        # bMaxPower unit: 8 mA when the device works at USB 3 speed, 2 mA otherwise (USB 3.2 spec,
+        # configuration descriptor)
+        unidad = 8 if (velocidad.isdigit() and int(velocidad) >= 5000) else 2
+        return "%dmA" % (cfg[8] * unidad), bool(cfg[7] & 0x40)
 
     def conector(self, puerto):
         """(user connector?, Type-C?, companion port number) of a port, or None if Windows does not say."""
@@ -396,7 +416,7 @@ def leer():
             "clase": clase,
             "velocidad": "",                  # Windows does not give it without opening the hub
             "velocidad_mas": False, "bcd": None, "capaz": "", "capaz_mas": False, "puerto_hs": None,
-            "consumo": "",
+            "consumo": "",                    # filled by velocidades(), from the hub
             "removable": "removable" if (isinstance(cap, int) and cap & DEVCAP_REMOVABLE) else "fixed",
             "autoalimentado": False,
             "interfaces": interfaces,
@@ -405,7 +425,7 @@ def leer():
             "byid_crudo": [],
             "uso": [],
             "es_red": es_red(dn),
-            # USB 3 half of a hub: Windows gives it the compatible id USB\USB30_HUB (USB 2 half: USB20_HUB)
+            # USB 3 controller of a hub: Windows gives it the compatible id USB\USB30_HUB (USB 2 one: USB20_HUB)
             "superspeed": any(c.upper().endswith("USB30_HUB") for c in compat) or prot == "03",
             "contenedor": contenedor(dn),
             "listo": iniciado(dn),
@@ -425,7 +445,8 @@ def padre_y_puerto(r):
 
 
 def velocidades(crudos):
-    """Fills each device's speed by asking the hub it is plugged into (opened once per hub)."""
+    """Fills each device's speed and declared power by asking the hub it is plugged into (opened once
+    per hub)."""
     por_hub = {}
     for r, d in crudos.items():
         if d["raiz"]:
@@ -442,6 +463,7 @@ def velocidades(crudos):
             with Hub(inst) as h:
                 for n, d, clave in lista:
                     datos = h.velocidad(n)
+                    datos["consumo"], datos["autoalimentado"] = h.consumo(n, datos["velocidad"])
                     d.update(datos)
                     if datos["velocidad"]:
                         _vel_cache[clave] = datos
@@ -487,8 +509,8 @@ def conectores_raiz(crudos):
 def conectores(crudos):
     """PC connectors on Windows: the ports of the root hubs that have something plugged in and are
     removable. (Empty connectors need to ask the hub directly; not done yet.)
-    A USB 3 hub uses two root ports at once (its USB 3 half and its USB 2 half): both halves have the
-    same ContainerId, so their two ports are one connector (like "peer" on Linux).
+    A USB 3 hub uses two root ports at once (its USB 3 controller and its USB 2 controller): both have
+    the same ContainerId, so their two ports are one connector (like "peer" on Linux).
     Returns the same shape as nucleo.conectores(): ({key: {...}}, {port: key})."""
     grupos, de = {}, {}
     try:

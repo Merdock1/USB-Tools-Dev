@@ -90,6 +90,11 @@ class Servidor(Prueba):
                                     host="malo.example:%d" % self.puerto)[0], 403)
         self.assertFalse(os.path.exists(self.banco()))
 
+    def test_demasiado_grande(self):
+        """A save bigger than any the page sends is refused (413) and nothing is written."""
+        self.assertEqual(self.pedir("POST", "/nombre", {"ruta": "1-3", "nombre": "x" * 20000})[0], 413)
+        self.assertFalse(os.path.exists(self.banco()))
+
     def test_guardar(self):
         """A good save answers 204 and reaches the bank."""
         self.assertEqual(self.pedir("POST", "/alimentacion", {"ruta": "1-3", "valor": "pc"})[0], 204)
