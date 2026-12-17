@@ -697,7 +697,7 @@ def padre_de(n):
 
 
 def es_superspeed(d):
-    """True for the USB 3 half of a hub (SuperSpeed: 5000 Mb/s or more, or hub protocol 3)."""
+    """True for the USB 3 controller of a hub (SuperSpeed: 5000 Mb/s or more, or hub protocol 3)."""
     if d.get("superspeed"):
         return True
     m = re.search(r"\d+", d.get("velocidad") or "")
@@ -705,10 +705,10 @@ def es_superspeed(d):
 
 
 def gemelos(todos):
-    """USB 3 hubs are two hubs inside one box: a USB 3 half and a USB 2 half, each on its own bus.
-    Returns {path of the USB 3 half: path of the USB 2 half}, so both are shown as one hub.
-    Linux: the hub ports of one half point to the other half ("peer"). Windows: both halves share
-    the same ContainerId."""
+    """A USB 3 hub has two controllers inside, a USB 3 one and a USB 2 one, both wired to every port,
+    and each seen on its own bus. Returns {path of the USB 3 controller: path of the USB 2 controller},
+    so both are shown as one hub. Linux: the hub ports of one controller point to the other's ("peer").
+    Windows: both share the same ContainerId."""
     hubs = {n: d for n, d in todos.items() if d["tipo"] == "hub" and not d["raiz"]}
     pares = {}
     if ES_WINDOWS:
@@ -776,23 +776,23 @@ def externos(todos):
                 if c:
                     v["padre"] = "con:" + c
             visibles[n] = v
-    # One USB 3 hub = one card: the USB 2 half stays (it is there on any port, so its name is kept),
-    # the USB 3 half is hidden and what is plugged into it hangs from the USB 2 half.
+    # One USB 3 hub = one card: the USB 2 controller's path stays (it is there on any port, so its name
+    # is kept), the USB 3 controller is hidden and what works through it hangs from the same card.
     for ss, hs in gemelos(todos).items():
         if ss in visibles and hs in visibles:
-            mitad = visibles.pop(ss)
+            ctrl3 = visibles.pop(ss)
             visibles[hs]["usb3"] = True
             visibles[hs]["gemelo"] = ss
-            visibles[hs]["nombre_sistema"] = mitad.get("nombre_sistema") or visibles[hs].get("nombre_sistema")
-            # the card shows the speeds of the hub's USB 3 half
-            # (top and now); the USB 2 half's go to the detail. A USB 2 half tops at 480 Mb/s: Windows
-            # may flag it "SuperSpeed capable" because it is in the same box as the USB 3 half.
+            visibles[hs]["nombre_sistema"] = ctrl3.get("nombre_sistema") or visibles[hs].get("nombre_sistema")
+            # the card shows the speeds of the hub's USB 3 controller (top and now); the USB 2
+            # controller's go to the detail. The USB 2 controller tops at 480 Mb/s: Windows may flag it
+            # "SuperSpeed capable" because it is in the same box as the USB 3 one.
             h2 = visibles[hs]
             h2["velocidad_usb2"] = h2.get("velocidad", "")
             h2["velocidad_usb2_maxima"] = "480" if _num(h2.get("velocidad_maxima")) >= 480 else h2.get("velocidad_maxima", "")
             for k in ("velocidad", "velocidad_mas", "velocidad_maxima", "velocidad_maxima_mas", "lento"):
-                if mitad.get("velocidad"):
-                    h2[k] = mitad.get(k)
+                if ctrl3.get("velocidad"):
+                    h2[k] = ctrl3.get(k)
             for x in visibles.values():
                 if x["padre"] == ss:
                     x["padre"] = hs
@@ -811,13 +811,18 @@ def externos(todos):
         return sum(mA(h["consumo"]) + (consumo_total(h["ruta"]) if h["tipo"] == "hub" and h["alimentacion"] != "externa" else 0)
                    for h in debajo(n))
 
+    # What a PC port gives: 500 mA at USB 2.0, 900 mA at USB 3 speed (USB 2.0 and USB 3.2 specs). The hub's
+    # own speed tells which: on a joined USB 3 hub it is its USB 3 controller's.
     for n, v in visibles.items():
         v["aviso"] = ""
         v["consumo_debajo"] = 0
+        v["limite_puerto"] = 0
         if v["tipo"] == "hub":
             v["consumo_debajo"] = consumo_total(n)
-            if v["alimentacion"] != "externa" and v["consumo_debajo"] > 500:
-                v["aviso"] = "lo conectado pide %d mA y un puerto USB 2.0 da 500 mA" % v["consumo_debajo"]
+            v["limite_puerto"] = 900 if _num(v.get("velocidad")) >= 5000 else 500
+            if v["alimentacion"] != "externa" and v["consumo_debajo"] > v["limite_puerto"]:
+                v["aviso"] = "lo conectado pide %d mA y un puerto %s da %d mA" % (
+                    v["consumo_debajo"], "USB 3" if v["limite_puerto"] > 500 else "USB 2.0", v["limite_puerto"])
     # the PC connectors, empty ones included
     datos = seccion(cargar_banco(), "conectores").get(maquina(), {})
     datos = datos if isinstance(datos, dict) else {}
@@ -940,7 +945,7 @@ class Vigia:
         eventos = []
         # another device in the same place between two reads = old one unplugged + new one plugged
         cambiados = {n for n in nuevo.keys() & self.actual.keys() if nuevo[n].get("huella") != self.actual[n].get("huella")}
-        # the USB 3 half of a hub that was briefly shown alone and is now joined to its USB 2 half:
+        # the USB 3 controller of a hub that was briefly shown alone and is now joined to its USB 2 one:
         # it was not unplugged, so it leaves no grey card and no history line
         unidos = {v.get("gemelo") for v in nuevo.values() if v.get("gemelo")}
         for n in (self.actual.keys() - nuevo.keys()) | cambiados:
@@ -1000,7 +1005,7 @@ class Vigia:
             rec.append(x)
         return {"dispositivos": list(self.actual.values()), "recientes": rec, "historial": self.historial[-60:],
                 "nombres_usados": nombres_usados(), "aviso_sistema": sistema(),
-                "omitidos": self.omitidos}
+                "omitidos": self.omitidos, "maquina": maquina()}
 
 
 def texto_corto(d):

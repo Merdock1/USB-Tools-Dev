@@ -78,9 +78,10 @@ same file the web page uses, so they show up on both at once.
 
 - Hubs, boards and serial adapters (with their `/dev/tty…`), mouse, keyboard, storage and others.
 - **Hub power:** chosen on the page ("PC" / "externa" buttons) and stored in `banco.local.json` (out
-  of git), per physical connector. What the hub declares about having its own power supply is shown in
-  the details but not trusted: many cheap hubs declare it without having one. If a hub powered by the
-  PC has devices below it declaring more than 500 mA in total, a warning appears. The PC does not
+  of git), per physical connector. Until you note it, it shows **not confirmed**: only you can confirm
+  it. What the hub declares about having its own power supply is shown in the details but not trusted:
+  many hubs declare it without having one. If a hub not noted as "externa" has devices below it declaring
+  more than its PC port gives (500 mA at USB 2.0, 900 mA at USB 3), a warning appears. The PC does not
   measure real voltage or current: it has no per-port sensors.
 - Two speeds for each device and hub, always apart: **max** (what the device can do, with its
   generation: USB 1.1 12 Mb/s, USB 2.0 480 Mb/s, USB 3 Gen 1 5 Gb/s, Gen 2 10 Gb/s, Gen 2x2 20 Gb/s)
@@ -127,9 +128,12 @@ It asks Windows directly (`windows.py`, through `cfgmgr32.dll`). Differences wit
   the dash are the ports Windows reports.
 - Speeds (max and now) of each device and the PC connectors (empty ones too, USB-C when Windows says so) are asked
   to the hubs, like the "USB View" tool of Windows: only the hub is opened, never the device.
-  The controller's maximum speed and the power each device asks for are not shown yet, nor who is
-  using a COM port.
-- A USB 3 hub is two hubs inside (USB 3 half and USB 2 half): it is shown as one, on Linux too.
+- The power each device declares (bMaxPower) is read the same way, through its hub: the standard
+  configuration descriptor that Windows also reads when it is plugged in. It is what the device
+  declares, not a measure. The controller's maximum speed and who is using a COM port are not shown yet.
+- A USB 3 hub has two controllers inside, a USB 3 one and a USB 2 one, wired to all its ports: each
+  port works as 2.0 or 3.0 depending on what is plugged in. The system sees both controllers (two
+  paths), but it is shown as one hub, on Linux too.
 - The PC is identified by its Windows name (`COMPUTERNAME`).
 
 ## How it decides what is external

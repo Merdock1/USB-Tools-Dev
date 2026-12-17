@@ -127,7 +127,7 @@ def lineas(foto, ancho):
                 info.append(velocidades(d))
             if d["tipo"] == "hub":
                 a = d.get("alimentacion")
-                info.append("alimentación: PC" if a == "pc" else "alimentación: externa" if a == "externa" else "alimentación: sin anotar")
+                info.append("alimentación: PC" if a == "pc" else "alimentación: externa" if a == "externa" else "alimentación: sin confirmar")
             partes.append(GRIS + " · ".join(info) + "  " + d["ruta"] + FIN)
             if d.get("serie_repetida"):
                 partes.append(AMAR + "serie repetida" + FIN)
@@ -203,12 +203,12 @@ def detalle(d):
                  ("drivers", ", ".join(d.get("drivers", []))), ("velocidad máxima del aparato", gen(d.get("velocidad_maxima"), d.get("velocidad_maxima_mas")) if velocidades(d) else ""),
                  ("velocidad actual en esta PC", ((vel(d.get("velocidad"), d.get("velocidad_mas")) or "sin dato") +
                                                   (" (más lento de lo que puede)" if d.get("lento") else "")) if velocidades(d) else ""),
-                 ("mitad USB 2 del hub", ("máx %s · ahora %s" % (vel(d.get("velocidad_usb2_maxima")) or "sin dato", vel(d.get("velocidad_usb2"))))
+                 ("controlador USB 2 del hub", ("máx %s · ahora %s" % (vel(d.get("velocidad_usb2_maxima")) or "sin dato", vel(d.get("velocidad_usb2"))))
                   if d.get("velocidad_usb2") else ""),
                  ("consumo declarado", d.get("consumo", "")), ("by-id", "  ".join(d.get("byid", []))),
                  ("en uso", ", ".join("%s: %s (pid %s)" % (u["tty"], u["comando"], u["pid"]) for u in d.get("uso", [])))]
         if d["tipo"] == "hub":
-            filas.append(("alimentación", {"pc": "PC", "externa": "externa"}.get(d.get("alimentacion"), "sin anotar")))
+            filas.append(("alimentación", {"pc": "PC", "externa": "externa"}.get(d.get("alimentacion"), "sin confirmar")))
             filas.append(("pide lo conectado debajo", "%s mA" % d.get("consumo_debajo", 0)))
         filas.append(("se reconoce por", "su serie (el nombre la sigue a cualquier conector)" if d.get("por_serie")
                       else "lugar: su serie está repetida en otro aparato conectado (chips clonados)" if d.get("serie_repetida")

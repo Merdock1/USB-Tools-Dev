@@ -23,7 +23,8 @@ It is a standalone project: it does not depend on any other project.
   `1-4.4.4`). The location is not stored: it reflects where the device is plugged in right now.
 - **Colors follow the wiring:** PC connector (empty / in use), hub level (1–5) and hub port number (1–7);
   the device family (AVR, ESP, STM32, RP2040, adapter) is shown on the icon and a tag.
-- **Power warning:** if a hub powered by the PC has devices declaring more than 500 mA, it is flagged.
+- **Power warning:** if a hub powered by the PC has devices declaring more than its port gives (500 mA
+  at USB 2.0, 900 mA at USB 3), it is flagged. Hub power stays "not confirmed" until you note it.
 - **History** of connections and disconnections; disconnected devices stay greyed out for 5 minutes.
 - Web page and terminal view, same data.
 

@@ -24,8 +24,9 @@ Es un proyecto independiente: no depende de ningún otro proyecto.
   `ESP8266MOD-1444` para la ruta `1-4.4.4`). El lugar no se guarda: es dónde está enchufado ahora.
 - **Colores según el cableado:** conector de la PC (vacío / en uso), nivel de hub (1–5) y número de
   puerto del hub (1–7); la familia (AVR, ESP, STM32, RP2040, adaptador) va en el ícono y una etiqueta.
-- **Aviso de energía:** si un hub alimentado por la PC tiene debajo dispositivos que declaran más de
-  500 mA, se marca.
+- **Aviso de energía:** si un hub alimentado por la PC tiene debajo dispositivos que declaran más de lo
+  que da su puerto (500 mA en USB 2.0, 900 mA en USB 3), se marca. La alimentación del hub queda "sin
+  confirmar" hasta que la anotes.
 - **Historial** de conexiones y desconexiones; lo desconectado queda 5 minutos en gris.
 - Página web (castellano e inglés) y vista en la terminal, con los mismos datos.
 

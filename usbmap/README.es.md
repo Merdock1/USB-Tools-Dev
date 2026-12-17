@@ -80,10 +80,11 @@ La ruta USB (`1-4.2`) aparece al final de cada renglón del mapa. Lo que se edit
 
 - Hubs, placas y adaptadores serie (con su `/dev/tty…`), mouse, teclado, almacenamiento y otros.
 - **Alimentación de cada hub:** se elige en la web (botones "PC" / "externa"; otro clic la borra) y
-  se guarda en `banco.local.json` (fuera de git), por conector físico. Lo que declara el hub sobre
-  "fuente propia" se muestra en la ficha pero no se usa: muchos hubs baratos lo declaran sin tenerla.
-  Si un hub toma energía de la PC y lo conectado debajo pide más de 500 mA (consumo declarado),
-  aparece un aviso. La PC no mide tensión ni corriente reales: no tiene sensores por puerto.
+  se guarda en `banco.local.json` (fuera de git), por conector físico. Mientras no la anotes se ve
+  **sin confirmar**: solo vos podés confirmarla. Lo que declara el hub sobre "fuente propia" se muestra
+  en la ficha pero no se usa: muchos hubs lo declaran sin tenerla. Si un hub no anotado como "externa"
+  tiene debajo dispositivos que declaran más de lo que da su puerto de la PC (500 mA en USB 2.0, 900 mA
+  en USB 3), aparece un aviso. La PC no mide tensión ni corriente reales: no tiene sensores por puerto.
 - Dos velocidades por dispositivo y por hub, siempre separadas: **máx** (lo que puede el aparato, con
   su generación: USB 1.1 12 Mb/s, USB 2.0 480 Mb/s, USB 3 Gen 1 5 Gb/s, Gen 2 10 Gb/s, Gen 2x2 20 Gb/s)
   y **ahora** (a la que trabaja en esta PC, en ese puerto, con ese cable y hub). Si "ahora" es menor se
@@ -129,10 +130,13 @@ Le pregunta directo a Windows (`windows.py`, con `cfgmgr32.dll`). Diferencias co
   después del guion son los puertos que informa Windows.
 - Las velocidades (máx y ahora) de cada dispositivo y los conectores de la PC (también los vacíos, y USB-C cuando
   Windows lo informa) se le preguntan a los hubs, como hace la herramienta "USB View" de Windows: solo
-  se abre el hub, nunca el dispositivo. Todavía no se muestran la velocidad máxima del controlador, el
-  consumo de cada dispositivo ni quién usa un puerto COM.
-- Un hub USB 3 son dos hubs por dentro (mitad USB 3 y mitad USB 2): se muestra como uno solo, también
-  en Linux.
+  se abre el hub, nunca el dispositivo.
+- El consumo que declara cada dispositivo (bMaxPower) se lee igual, a través de su hub: el descriptor
+  de configuración estándar, el mismo que lee Windows al enchufarlo. Es lo que el aparato declara, no
+  una medición. Todavía no se muestran la velocidad máxima del controlador ni quién usa un puerto COM.
+- Un hub USB 3 tiene dos controladores por dentro, uno USB 3 y otro USB 2, conectados a todas sus bocas:
+  cada boca trabaja como 2.0 o 3.0 según lo que se enchufe. El sistema ve los dos controladores (dos
+  rutas), pero se muestra como un solo hub, también en Linux.
 - La PC se identifica por su nombre en Windows (`COMPUTERNAME`).
 
 ## Cómo decide qué es externo
