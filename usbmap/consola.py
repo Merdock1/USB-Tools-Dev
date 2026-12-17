@@ -283,7 +283,7 @@ def menu():
             elif op == "n":
                 nuevo = pedir_nombre(d)
                 if nuevo is not None:
-                    guardar(nucleo.guardar_nombre, d["ruta"], nuevo)
+                    guardar(nucleo.guardar_nombre, d["ruta"], nuevo, huella=d.get("huella"))
             elif op == "a" and d["tipo"] == "hub":
                 v = preguntar("Alimentación: p = PC · e = externa · - = borrar · Enter = cancelar: ").lower()
                 if v in ("p", "e", "-"):
@@ -334,13 +334,23 @@ def main():
     if teclas and POSIX:
         tty.setcbreak(fd)                                # read single keys without Enter
     previas, tam_prev = [], None
+    falla = {"desde": "", "error": "", "ultimo_ok": ""}    # a failed USB read: shown on the first line, retried
+    foto = {"dispositivos": [], "recientes": [], "historial": [], "nombres_usados": [], "aviso_sistema": ""}
+    restaurada = []
 
-    def terminar(*_):
-        """Restores the terminal (normal keyboard mode, visible cursor, original screen) and exits."""
+    def restaurar():
+        """Restores the terminal (normal keyboard mode, visible cursor, original screen), once."""
+        if restaurada:
+            return
+        restaurada.append(True)
         if teclas and POSIX:
             termios.tcsetattr(fd, termios.TCSADRAIN, modo_normal)
         salida.write(E + "?25h" + E + "?1049l")
         salida.flush()
+
+    def terminar(*_):
+        """Restores the terminal and exits."""
+        restaurar()
         sys.exit(0)
     signal.signal(signal.SIGTERM, terminar)
 
@@ -357,9 +367,21 @@ def main():
         return ""
     try:
         while True:
-            vig.paso()
+            hora = time.strftime("%H:%M:%S")
+            try:
+                vig.paso()
+                foto = vig.foto()
+                falla.update(desde="", error="", ultimo_ok=hora)
+            except Exception as e:      # noqa: BLE001 -- the map keeps the last good read and tries again
+                if not falla["desde"]:
+                    falla["desde"] = hora
+                falla["error"] = "%s: %s" % (type(e).__name__, e)
             tam = shutil.get_terminal_size((100, 30))
-            nuevas = lineas(vig.foto(), tam.columns)[: tam.lines - 2]
+            nuevas = lineas(foto, tam.columns)
+            if falla["error"]:
+                nuevas = [AMAR + ("la lectura de los USB falla desde %s · última lectura buena %s · %s"
+                                  % (falla["desde"], falla["ultimo_ok"] or "ninguna", falla["error"]))[: tam.columns] + FIN] + nuevas
+            nuevas = nuevas[: tam.lines - 2]
             if teclas:   # fixed help bar on the last line, in reverse video so it is always visible
                 barra = " m = menú para editar (nombres, alimentación, conectores)   ·   q = salir "
                 nuevas += [""] * (tam.lines - 1 - len(nuevas))
@@ -385,13 +407,19 @@ def main():
                         termios.tcsetattr(fd, termios.TCSADRAIN, modo_normal)   # normal typing for the menu
                     salida.write(E + "?25h")
                     salida.flush()
-                    menu()
+                    try:
+                        menu()
+                    except Exception as e:      # noqa: BLE001 -- back to the map, with the reason on top
+                        falla.update(desde=falla["desde"] or time.strftime("%H:%M:%S"),
+                                     error="menú: %s: %s" % (type(e).__name__, e))
                     if POSIX:
                         tty.setcbreak(fd)
                     salida.write(E + "?25l" + E + "2J")
                     previas, tam_prev = [], None   # redraw the whole map after the menu
     except KeyboardInterrupt:
-        terminar()
+        pass
+    finally:
+        restaurar()     # whatever happens, the terminal is left as it was
 
 
 if __name__ == "__main__":

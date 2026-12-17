@@ -3,6 +3,8 @@ __pycache__/
 # Local data that may hold full serial numbers or IPs: never published
 local/
 *.local.json
+# its companions: previous version (.bak), save turn (.lock), save in progress (.tmp)
+*.local.json.*
 # Working notes, decisions, agent rules and the old version 1 (usbmon): kept on the owner PC, not in the repository
 CLAUDE.md
 docs/

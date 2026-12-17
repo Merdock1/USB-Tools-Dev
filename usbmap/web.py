@@ -10,8 +10,10 @@ Read-only (never opens serial ports) and listens only on 127.0.0.1.
 import argparse
 import json
 import queue
+import sys
 import threading
 import time
+import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,21 +29,52 @@ class Estado:
         self.oyentes = []
         self.ultima = None
         self.forzar = False
+        # State of the reading, shown at the top of the page: "ok", or "error" since "desde" (last good read: "ultimo_ok")
+        self.monitor = {"estado": "esperando", "ultimo_ok": "", "desde": "", "error": ""}
 
     def bucle(self, periodo):
-        """Every "periodo" seconds reads the USB tree; on changes, sends the new snapshot to every open page."""
+        """Every "periodo" seconds reads the USB tree; on changes, sends the new snapshot to every open page.
+        A failed read never stops the loop: it is reported and tried again on the next pass."""
         while True:
+            self.vuelta()
+            time.sleep(periodo)
+
+    def vuelta(self):
+        """One pass: reads the USB tree and sends the snapshot if something changed (or the reading broke or came back)."""
+        hora = time.strftime("%H:%M:%S")
+        try:
             with self.lock:
                 eventos = self.vigia.paso()
                 foto = self.vigia.foto()
-            if eventos or self.ultima is None or self.forzar:
-                self.forzar = False
-                foto["eventos"] = [{"tipo": t, "ruta": d["ruta"]} for t, d, _ in eventos]
-                self.ultima = foto
-                with self.lock:
-                    for q in list(self.oyentes):
-                        q.put(foto)
-            time.sleep(periodo)
+        except Exception as e:      # noqa: BLE001 -- any failure must be shown, not stop the watcher
+            texto = "%s: %s" % (type(e).__name__, e)
+            nuevo = self.monitor["estado"] != "error" or self.monitor["error"] != texto
+            if nuevo:               # the full error goes to the terminal once, not twice a second
+                print("usbmap: la lectura de los USB falló (%s); se reintenta" % hora, file=sys.stderr)
+                traceback.print_exc()
+            if self.monitor["estado"] != "error":
+                self.monitor["desde"] = hora
+            self.monitor.update(estado="error", error=texto)
+            if self.ultima is None:     # it failed from the first read: an empty map, so the page can say why
+                self.ultima = {"dispositivos": [], "recientes": [], "historial": [], "nombres_usados": [],
+                               "aviso_sistema": ""}
+            if nuevo:
+                self.enviar(dict(self.ultima, eventos=[], monitor=dict(self.monitor)))
+            return
+        volvio = self.monitor["estado"] != "ok"
+        self.monitor.update(estado="ok", ultimo_ok=hora, desde="", error="")
+        if eventos or self.ultima is None or self.forzar or volvio:
+            self.forzar = False
+            foto["eventos"] = [{"tipo": t, "ruta": d["ruta"]} for t, d, _ in eventos]
+            foto["monitor"] = dict(self.monitor)
+            self.ultima = foto
+            self.enviar(foto)
+
+    def enviar(self, foto):
+        """Puts a snapshot in the queue of every open page."""
+        with self.lock:
+            for q in list(self.oyentes):
+                q.put(foto)
 
 
 def manejador(estado):
@@ -52,8 +85,20 @@ def manejador(estado):
             """Does not log every request to the terminal."""
             pass
 
+        def host_propio(self):
+            """True if the request is addressed to this server by its own name (127.0.0.1 or localhost and our port).
+            Answers 403 otherwise: a web page whose name was pointed at 127.0.0.1 ("DNS rebinding") arrives
+            with its own name in the Host header and gets nothing."""
+            puerto = self.server.server_address[1]
+            if self.headers.get("Host", "").lower() in ("127.0.0.1:%d" % puerto, "localhost:%d" % puerto):
+                return True
+            self.send_error(403)
+            return False
+
         def do_GET(self):
             """"/" serves the page; "/eventos" keeps a stream open through which new snapshots arrive (Server-Sent Events)."""
+            if not self.host_propio():
+                return
             if self.path == "/":
                 cuerpo = PAGINA.encode()
                 self.send_response(200)
@@ -74,7 +119,7 @@ def manejador(estado):
                 estado.oyentes.append(q)
             try:
                 if estado.ultima:
-                    self._enviar(dict(estado.ultima, eventos=[]))
+                    self._enviar(dict(estado.ultima, eventos=[], monitor=dict(estado.monitor)))
                 while True:
                     try:
                         self._enviar(q.get(timeout=15))
@@ -92,6 +137,8 @@ def manejador(estado):
             # Only from our own page: the X-Usbmap header forces a browser to ask for permission
             # (CORS) before sending it from another site, and this server never grants it.
             """Saves what is noted from the page: device name, hub power, connector shape/name/order."""
+            if not self.host_propio():
+                return
             if self.path not in ("/alimentacion", "/conector", "/orden", "/nombre") or self.headers.get("X-Usbmap") != "1":
                 self.send_error(403)
                 return
@@ -101,19 +148,33 @@ def manejador(estado):
                 if self.path == "/orden":
                     nucleo.guardar_orden(datos.get("lista"))
                 elif self.path == "/nombre":
-                    nucleo.guardar_nombre(str(datos.get("ruta", "")), str(datos.get("nombre", "")))
+                    nucleo.guardar_nombre(str(datos.get("ruta", "")), str(datos.get("nombre", "")),
+                                          huella=str(datos.get("huella", "")) or None)
                 elif self.path == "/alimentacion":
                     nucleo.guardar_alimentacion(str(datos.get("ruta", "")), str(datos.get("valor", "")))
                 else:
                     nucleo.guardar_conector(str(datos.get("clave", "")),
                                             forma=datos["forma"] if "forma" in datos else None,
                                             nombre=datos["nombre"] if "nombre" in datos else None)
-            except (ValueError, OSError):
-                self.send_error(400)
+            except (ValueError, OSError) as e:
+                self._error(400, e)
+                return
+            except Exception as e:      # noqa: BLE001 -- the page must hear about it; the terminal gets the details
+                traceback.print_exc()
+                self._error(500, e)
                 return
             estado.forzar = True
             self.send_response(204)
             self.end_headers()
+
+        def _error(self, codigo, e):
+            """Answers a failed save with its reason, so the page can show it: {"codigo": ..., "error": ...}."""
+            cuerpo = json.dumps({"codigo": getattr(e, "codigo", ""), "error": str(e)}).encode()
+            self.send_response(codigo)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
 
         def _enviar(self, obj):
             """Sends a snapshot through the update stream, in Server-Sent Events format."""
@@ -136,6 +197,7 @@ h1{font-size:18px;font-weight:600;margin:0}
 .sub{color:var(--suave);font-size:12px}
 #punto{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--verde);margin-right:6px;vertical-align:middle}
 #punto.caido{background:var(--rojo)}
+#punto.falla{background:var(--aviso)}
 main{display:grid;grid-template-columns:1fr 320px;gap:20px;padding:10px 28px 28px}
 @media (max-width:1000px){main{grid-template-columns:1fr}}
 #arbol{min-width:0}
@@ -198,8 +260,60 @@ dd{cursor:copy;border-radius:4px} dd:hover{background:var(--panel2);color:var(--
 .sug{position:absolute;left:52px;top:100%;z-index:20;margin-top:2px;min-width:220px;max-height:190px;overflow:auto;background:var(--panel);border:1px solid var(--linea);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .sug div{padding:4px 10px;font-size:12px;cursor:pointer;color:var(--texto)}
 .sug div.sel,.sug div:hover{background:var(--panel2);color:var(--c)}
+
+/* Readability: three-line header, state pill, specs in aligned columns colored by USB generation */
+:root{--suave:#9aa3b0;--g1:#a8b0bc;--g2:#b4a7ff;--g3:#5aa9ff;--g4:#2dd4bf;--tipo:#d5dae2}
+@media (prefers-color-scheme: light){:root{--suave:#5f6773;--g1:#5f6773;--g2:#6d5bd0;--g3:#1d6fd1;--g4:#0f8f80;--tipo:#3a4250}}
+header{row-gap:4px;padding:22px 28px 10px}
+h1{font-size:20px}
+#ayuda{order:5;flex-basis:100%}
+#ref{order:6;flex-basis:100%;opacity:.85}
+.ref b{font-size:12px}
+#estado{display:inline-flex;align-items:center;padding:3px 12px 3px 10px;border-radius:999px;font-size:13px;
+ color:var(--verde);background:color-mix(in srgb,var(--verde) 12%,transparent);border:1px solid color-mix(in srgb,var(--verde) 40%,transparent)}
+#estado:has(#punto.falla){color:var(--aviso);background:color-mix(in srgb,var(--aviso) 12%,transparent);border-color:color-mix(in srgb,var(--aviso) 40%,transparent)}
+#estado:has(#punto.caido){color:var(--rojo);background:color-mix(in srgb,var(--rojo) 12%,transparent);border-color:color-mix(in srgb,var(--rojo) 40%,transparent)}
+main{grid-template-columns:minmax(0,1280px) 340px;justify-content:start}
+.nodo{container-type:inline-size}
+.cab{gap:8px;row-gap:6px}
+.nodo{padding:9px 14px}
+.lugar{font:500 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--suave);margin-left:4px}
+.etq{font-size:12px;padding:2px 8px;border-radius:6px;border-color:transparent;background:color-mix(in srgb,var(--panel2) 70%,transparent)}
+.alim{font-size:12px;gap:6px;margin-left:4px}
+.alim button,.copiar,.mover button{border-radius:6px}
+.alim button,.mover button{border-color:var(--linea)}
+.alim button,.copiar{font-size:12px;padding:2px 10px}
+.nodo:has(.mover) .alim{margin-left:auto}
+/* specs: type, top speed and current speed, same columns on every card (aligned to the right edge) */
+.cab .tty{order:49;margin-left:auto}
+.cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{background:none;border:none;padding:0;font-size:13px;white-space:nowrap}
+.cab .etq.tipo{order:50;margin-left:auto;width:130px;color:var(--tipo);font-weight:500}
+.cab .tty~.etq.tipo{margin-left:12px}
+.cab .etq.mx{order:51;width:250px}
+.cab .etq.ah{order:52;width:150px}
+.cab .etq i{font-style:normal;font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--suave);margin-right:4px}
+.cab .etq b{font-weight:600;color:var(--texto);font-variant-numeric:tabular-nums}
+.cab .etq.g1 b{color:var(--g1)} .cab .etq.g2 b{color:var(--g2)} .cab .etq.g3 b{color:var(--g3)} .cab .etq.g4 b{color:var(--g4)}
+.cab .etq.ah.av,.cab .etq.ah.av b{color:var(--aviso);border:none}
+.copiar{order:58;margin-left:14px;opacity:.55;transition:opacity .2s}
+.nodo:hover .copiar{opacity:1}
+/* warnings (slower than it can, too much current) on their own line, and the card outlined in amber */
+.cab:has(.lentoav,.etq.av:not(.ah))::after{content:"";flex-basis:100%;order:59}
+.cab .etq.lentoav,.cab .etq.av:not(.ah){order:60;padding:3px 10px;color:var(--aviso);background:color-mix(in srgb,var(--aviso) 12%,transparent);border:1px solid color-mix(in srgb,var(--aviso) 45%,transparent)}
+.cab .etq.av:not(.ah)::before{content:"⚠ "}
+.nodo:has(.lentoav,.etq.av:not(.ah)){border-color:color-mix(in srgb,var(--aviso) 60%,transparent);border-left-color:var(--c);background:color-mix(in srgb,var(--aviso) 5%,var(--panel))}
+/* narrow cards (small window, deep in the tree): the specs follow the name instead of fixed columns */
+@container (max-width:900px){
+ .cab .tty,.cab .etq.tipo,.cab .tty~.etq.tipo{margin-left:0}
+ .cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{width:auto;margin-right:10px}
+ .copiar{margin-left:auto}
+}
+aside h2{display:flex;justify-content:space-between}
+aside h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
+.ev{font-size:13px;padding:5px 0}
+.ev time{font-size:12px;font-variant-numeric:tabular-nums}
 </style></head><body>
-<header><h1 id="titulo"></h1><span class="sub"><span id="punto"></span><span id="txt"></span></span>
+<header><h1 id="titulo"></h1><span class="sub" id="estado"><span id="punto"></span><span id="txt"></span></span>
 <span class="idioma"><button data-l="es">ES</button><button data-l="en">EN</button></span>
 <span class="sub" id="ayuda"></span><span class="sub ref" id="ref"></span></header>
 <div id="copiado"></div>
@@ -234,6 +348,10 @@ const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting�
  'copiado':'copied','(y sus datos)':'(with its details)','no se pudo copiar':'could not copy','nombre guardado':'name saved','no se pudo guardar':'could not save',
  'Esta PC':'This PC','externos':'external','No hay nada conectado en los USB de la PC.':'Nothing is plugged into the PC\'s USB ports.',
  'dispositivos externos':'external devices','nota':'note',
+ 'la lectura de los USB falla desde':'reading the USB ports fails since','última lectura buena':'last good read','ninguna':'none',
+ 'banco.local.json está dañado: no se guardó para no perder datos (ver README)':'banco.local.json is damaged: nothing was saved, so nothing is lost (see README)',
+ 'en ese puerto ahora hay otro dispositivo: no se guardó el nombre':'another device is on that port now: the name was not saved',
+ 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data','evento':'event','eventos':'events',
  'STM32 en modo carga (HID de WeAct)':'STM32 in bootloader mode (WeAct HID)','STM32 en modo carga (DFU)':'STM32 in bootloader mode (DFU)','RP2040 en modo carga (BOOTSEL)':'RP2040 in bootloader mode (BOOTSEL)'};
 let IDIOMA='es';
 try{IDIOMA=localStorage.getItem('usbmap_idioma')||((navigator.language||'').toLowerCase().startsWith('es')?'es':'en')}catch(e){IDIOMA=(navigator.language||'').toLowerCase().startsWith('es')?'es':'en'}
@@ -243,12 +361,19 @@ function cabecera(){
  document.documentElement.lang=IDIOMA;document.title=T('Mapa USB del banco');
  titulo.textContent=T('Mapa USB del banco');thist.textContent=T('Historial');
  ayuda.textContent=T('De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo');
- const b=v=>`<b style="color:var(--${v})">■</b>`;
+ const b=v=>`<b style="color:var(--${v})">●</b>`;
  ref.innerHTML=`${T('Conector')} ${b('libre')}${T('vacío')} ${b('ocupado')}${T('en uso')} · ${T('Hub nivel')} ${[1,2,3,4,5].map(n=>b('h'+n)+n).join(' ')} · ${T('Puerto')} ${[1,2,3,4,5,6,7].map(n=>b('p'+n)+n).join(' ')}`;
  document.querySelectorAll('.idioma button').forEach(x=>x.classList.toggle('on',x.dataset.l===IDIOMA));
  if(!txt.textContent||txt.dataset.e==='')txt.textContent=T('conectando…')}
 document.querySelectorAll('.idioma button').forEach(x=>x.onclick=()=>{IDIOMA=x.dataset.l;try{localStorage.setItem('usbmap_idioma',IDIOMA)}catch(e){}
- txt.textContent=T(txt.dataset.e||'conectando…');firmas.clear();cabecera();if(ultimaFoto.historial)pintar(ultimaFoto,[])});
+ txt.textContent=T(txt.dataset.e||'conectando…');firmas.clear();cabecera();if(ultimaFoto.historial)pintar(ultimaFoto,[]);estadoLectura()});
+// State of the USB reading (from web.py): green = live, amber = the reading fails (the map shows the last good one), red = no connection.
+let conectado=false;
+function estadoLectura(){
+ const m=ultimaFoto.monitor;if(!conectado)return;
+ if(m&&m.estado==='error'){punto.className='falla';txt.dataset.e='';
+  txt.textContent=`${T('la lectura de los USB falla desde')} ${m.desde} · ${T('última lectura buena')} ${m.ultimo_ok||T('ninguna')} · ${m.error}`}
+ else{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e)}}
 const filas=new Map(), firmas=new Map(), abiertos=new Set();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ICO={
@@ -270,14 +395,25 @@ function vel(s,mas){const v=+s;if(!v)return'';const t=v<1000?String(v).replace('
 // Top speed with its generation ("USB 3 Gen 2 · 10 Gb/s"): only for the device's top speed, never for the speed it works at now.
 function gen(s,mas){const v=+s;if(!v)return T('sin dato');const g=v<=1.5?'USB 1.1 Low Speed':v<=12?'USB 1.1':v<=480?'USB 2.0':v<=5000?'USB 3 Gen 1':v<=10000?'USB 3 Gen 2':'USB 3 Gen 2x2';return g+' · '+vel(s,mas)}
 // The two speed tags of a device: top (generation) and now (on this PC); amber when it works slower than it can.
+// Color of a speed by USB generation: 1.x grey, 2.0 lilac, 3 Gen 1 blue (like USB 3 port plastics), 10 Gb/s or more teal.
+function gcol(v){v=+v||0;return !v?'':v<=12?'g1':v<=480?'g2':v<10000?'g3':'g4'}
 function etqVel(d){if(!d.velocidad&&!d.velocidad_maxima)return[];
  const lento=T('Va más lento de lo que puede. Suele ser el puerto o el hub; también puede ser el cable.');
- return[`<span class="etq" title="${T('velocidad máxima del aparato')}">${T('máx')} ${esc(gen(d.velocidad_maxima,d.velocidad_maxima_mas))}</span>`,
-  `<span class="etq${d.lento?' av':''}" title="${d.lento?lento:T('velocidad actual en esta PC')}">${T('ahora')} ${esc(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))}${d.lento?' · '+T('más lento de lo que puede'):''}</span>`]}
+ return[`<span class="etq mx ${gcol(d.velocidad_maxima)}" title="${T('velocidad máxima del aparato')}"><i>${T('máx')}</i> <b>${esc(gen(d.velocidad_maxima,d.velocidad_maxima_mas))}</b></span>`,
+  `<span class="etq ah ${gcol(d.velocidad)}${d.lento?' av':''}" title="${d.lento?lento:T('velocidad actual en esta PC')}"><i>${T('ahora')}</i> <b>${esc(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))}</b></span>`].concat(d.lento?[`<span class="etq lentoav">⚠ ${lento}</span>`]:[])}
 const NOMBRE_TIPO={hub:'hub',serie:'puerto serie',mouse:'mouse',teclado:'teclado',hid:'entrada (HID)',almacenamiento:'almacenamiento',red:'red',conector:'conector','cámara':'cámara',audio:'audio','inalámbrico':'inalámbrico',otro:'otro'};
 const TIPO=t=>T(NOMBRE_TIPO[t]||t);
 // Sends what is noted on the page to web.py. The X-Usbmap header keeps other sites from doing it.
 function post(url,obj){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Usbmap':'1'},body:JSON.stringify(obj)})}
+// Saves through post() and tells the owner when web.py refused it, with the reason it gave.
+const MOTIVO={banco_danado:'banco.local.json está dañado: no se guardó para no perder datos (ver README)',
+ otro_dispositivo:'en ese puerto ahora hay otro dispositivo: no se guardó el nombre',no_conectado:'ya no está conectado: no se guardó',invalido:'dato inválido'};
+function guardar(url,obj,bien){
+ return post(url,obj).then(async r=>{
+  if(r.ok){if(bien)avisar(T(bien));return true}
+  let j={};try{j=await r.json()}catch(e){}
+  avisar(T('no se pudo guardar')+(j.codigo&&MOTIVO[j.codigo]?': '+T(MOTIVO[j.codigo]):j.error?': '+j.error:''),6000);return false},
+  ()=>{avisar(T('no se pudo guardar')+': '+T('sin conexión con web.py'),6000);return false})}
 // Card of a PC connector: shape, order, name and maximum speed.
 function cuerpoConector(d){
  const clave=d.ruta.slice(4), num=clave.replace(/^usb(\d+)-port/,'$1.');
@@ -304,7 +440,7 @@ function cuerpo(d){
  const tit=d.nombre||d.nombre_sistema||d.producto||d.chip||d.vidpid;
  const et=[];
  if(d.unidad)et.push(`<span class="etq c">${T('unidad')} ${esc(d.unidad)}</span>`);
- et.push(`<span class="etq">${esc(TIPO(d.tipo))}</span>`);
+ et.push(`<span class="etq tipo">${esc(TIPO(d.tipo))}</span>`);
  if(FAMILIAS.includes(d.familia))et.push(`<span class="etq f">${esc(T(NOMBRE_FAMILIA[d.familia]))}</span>`);
  if(d.chip&&d.chip!==tit)et.push(`<span class="etq">${esc(T(d.chip))}</span>`);
  et.push(...etqVel(d));
@@ -320,7 +456,7 @@ function cuerpo(d){
   [T('ruta USB'),(d.ruta_usb||d.ruta)+(d.conector?' '+T('(conector de la PC)'):'')],['VID:PID',d.vidpid],[T('fabricante'),d.fabricante],[T('producto'),d.producto],
   [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('velocidad máxima del aparato'),d.velocidad||d.velocidad_maxima?gen(d.velocidad_maxima,d.velocidad_maxima_mas):''],[T('velocidad actual en esta PC'),d.velocidad||d.velocidad_maxima?(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))+(d.lento?' · '+T('más lento de lo que puede'):''):''],[T('mitad USB 2 del hub'),d.velocidad_usb2?T('máx')+' '+gen(d.velocidad_usb2_maxima)+' · '+T('ahora')+' '+vel(d.velocidad_usb2)+' · '+T('para lo que es USB 2 o 1.1'):''],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
   [T('en uso'),(d.uso||[]).map(u=>u.tty+': '+u.comando+' (pid '+u.pid+')').join(', ')]].filter(x=>x[1]);
- return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(tit)}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
+ return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(String(tit).trim())}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
   <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>${d.nota?`<div class="nota">${esc(d.nota)}</div>`:''}
   ${d.reciente?'':`<div class="nombre">${T('nombre')} <input maxlength="40" autocomplete="off" placeholder="${esc(d.nombre_sistema)}" value="${esc(d.nombre_usuario)}"><button>${T('guardar')}</button></div>
   <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
@@ -369,7 +505,7 @@ function sugerencias(inp,guardar){
 }
 const C=document.getElementById('copiado');let tC;
 // Short notice at the bottom of the screen (e.g. "copiado: …").
-function avisar(t){C.textContent=t;C.classList.add('ver');clearTimeout(tC);tC=setTimeout(()=>C.classList.remove('ver'),1400)}
+function avisar(t,ms){C.textContent=t;C.classList.add('ver');clearTimeout(tC);tC=setTimeout(()=>C.classList.remove('ver'),ms||1400)}
 // Copies text to the clipboard; falls back to the old method if the browser refuses.
 function copiar(t){
  const ok=()=>avisar(T('copiado')+': '+t.split('\n')[0]+(t.includes('\n')?' '+T('(y sus datos)'):''));
@@ -377,9 +513,14 @@ function copiar(t){
 // Copies through a hidden text field (for browsers without clipboard access).
 function viejo(t,ok){const a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';
  document.body.appendChild(a);a.select();try{document.execCommand('copy')?ok():avisar(T('no se pudo copiar'))}catch(e){avisar(T('no se pudo copiar'))}a.remove()}
+// A card is not redrawn while its name is being typed (focus in the field, or text typed and not saved):
+// that would wipe what is being written. Buttons do not count, so a click shows its result right away.
+function editando(f){const a=document.activeElement;
+ return !!(a&&f.contains(a)&&a.matches('input,textarea'))||!!f.querySelector('input[data-sucio]')}
 // Draws the received snapshot. Only redraws the cards that changed, so nothing flickers.
 function pintar(foto,eventos){
  ultimaFoto=foto;
+ thist.innerHTML=T('Historial')+`<span class="n">${foto.historial.length} ${T(foto.historial.length===1?'evento':'eventos')}</span>`;
 
  const lista=foto.dispositivos.concat(foto.recientes.map(r=>Object.assign({},r,{reciente:true})));
  const ruta=new Set(lista.map(d=>d.ruta));
@@ -392,20 +533,26 @@ function pintar(foto,eventos){
   const firma=JSON.stringify([d,guias,d.tipo==='pc'?foto.dispositivos.length:0]);
   if(!f){f=document.createElement('div');f.className='fila'+(nuevos.has(d.ruta)?' entra':'');filas.set(d.ruta,f);
    if(nuevos.has(d.ruta))requestAnimationFrame(()=>requestAnimationFrame(()=>f.classList.remove('entra')))}
-  if(firmas.get(d.ruta)!==firma&&!f.contains(document.activeElement)){
+  if(firmas.get(d.ruta)!==firma&&!editando(f)){
    firmas.set(d.ruta,firma);
    if(d.tipo==='pc'){f.innerHTML=`<div class="nodo pc" style="--c:var(--pc)"><div class="cab">${icono('pc')}<span class="tit">${T('Esta PC')}</span><span class="etq">${foto.dispositivos.filter(x=>x.tipo!=='conector').length} ${T('externos')}</span></div></div>`}
    else{f.innerHTML=guias.map(g=>`<div class="guia ${g}"></div>`).join('')+`<div class="nodo${d.reciente?' reciente':''}${abiertos.has(d.ruta)?' abierto':''}" style="--c:var(--${color(d)})${familia(d)?`;--f:var(--${familia(d)})`:''}">${cuerpo(d)}</div>`;
     f.querySelectorAll('.alim button[data-v]').forEach(b=>b.onclick=e=>{e.stopPropagation();
-      post('/alimentacion',{ruta:d.ruta,valor:b.classList.contains('on')?'':b.dataset.v})});
+      guardar('/alimentacion',{ruta:d.ruta,valor:b.classList.contains('on')?'':b.dataset.v})});
     f.querySelectorAll('.alim button[data-f]').forEach(b=>b.onclick=e=>{e.stopPropagation();
-      post('/conector',{clave:d.ruta.slice(4),forma:b.classList.contains('on')?'':b.dataset.f})});
+      guardar('/conector',{clave:d.ruta.slice(4),forma:b.classList.contains('on')?'':b.dataset.f})});
     f.querySelectorAll('.mover button').forEach(b=>b.onclick=e=>{e.stopPropagation();
       const cs=ultimaFoto.dispositivos.filter(x=>x.tipo==='conector').sort((a,b)=>a.orden-b.orden).map(x=>x.ruta.slice(4));
-      const i=cs.indexOf(d.ruta.slice(4)),j=i+(+b.dataset.m);if(j<0||j>=cs.length)return;[cs[i],cs[j]]=[cs[j],cs[i]];post('/orden',{lista:cs})});
+      const i=cs.indexOf(d.ruta.slice(4)),j=i+(+b.dataset.m);if(j<0||j>=cs.length)return;[cs[i],cs[j]]=[cs[j],cs[i]];guardar('/orden',{lista:cs})});
     const ni=f.querySelector('.nombre input'),nb=f.querySelector('.nombre button');
-    if(ni){ni.onclick=e=>e.stopPropagation();const g=e=>{e.stopPropagation();
-      d.tipo==='conector'?post('/conector',{clave:d.ruta.slice(4),nombre:ni.value}):post('/nombre',{ruta:d.ruta,nombre:ni.value}).then(r=>avisar(T(r.ok?'nombre guardado':'no se pudo guardar')))};
+    if(ni){ni.onclick=e=>e.stopPropagation();
+      // typed and not saved yet: the card waits; once saved (or left untouched) it catches up with what changed
+      ni.addEventListener('input',()=>{ni.dataset.sucio='1'});
+      ni.addEventListener('blur',()=>setTimeout(()=>pintar(ultimaFoto,[]),200));
+      const g=e=>{e.stopPropagation();
+      (d.tipo==='conector'?guardar('/conector',{clave:d.ruta.slice(4),nombre:ni.value},'nombre guardado')
+        :guardar('/nombre',{ruta:d.ruta,nombre:ni.value,huella:d.huella},'nombre guardado'))
+       .then(ok=>{if(ok){delete ni.dataset.sucio;setTimeout(()=>pintar(ultimaFoto,[]),300)}})};
       nb.onclick=g;if(d.tipo==='conector')ni.onkeydown=e=>{if(e.key==='Enter')g(e)};else sugerencias(ni,g)}
     f.querySelectorAll('dd').forEach(x=>x.onclick=e=>{e.stopPropagation();copiar(x.textContent)});
     const tt=f.querySelector('.tit');if(tt)tt.onclick=e=>{e.stopPropagation();copiar(tt.textContent)};
@@ -424,10 +571,10 @@ function pintar(foto,eventos){
  H.innerHTML=foto.historial.slice().reverse().map(h=>`<div class="ev ${h[1]}"><time>${esc(h[0])}</time><b>${h[1]==='alta'?'+':h[1]==='baja'?'−':'·'}</b><span>${esc(h[1]==='inicio'?h[2].replace('dispositivos externos',T('dispositivos externos')):h[2])}</span></div>`).join('');
 }
 const es=new EventSource('/eventos');
-es.onopen=()=>{punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e)};
-es.onerror=()=>{punto.className='caido';txt.dataset.e='sin conexión con web.py';txt.textContent=T(txt.dataset.e)};
+es.onopen=()=>{conectado=true;punto.className='';txt.dataset.e='en vivo · solo lectura, no abre los puertos';txt.textContent=T(txt.dataset.e);estadoLectura()};
+es.onerror=()=>{conectado=false;punto.className='caido';txt.dataset.e='sin conexión con web.py';txt.textContent=T(txt.dataset.e)};
 cabecera();
-es.onmessage=m=>{const f=JSON.parse(m.data);pintar(f,f.eventos)};
+es.onmessage=m=>{const f=JSON.parse(m.data);pintar(f,f.eventos);estadoLectura()};
 </script></body></html>"""
 
 
