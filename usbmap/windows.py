@@ -167,12 +167,14 @@ class Hub:
          "bcd": bcdUSB of its device descriptor, "capaz": "" unknown / "no" not USB 3 / "5000" / "10000",
          "capaz_mas": True when it may reach more than "capaz", "puerto_hs": the port does USB 2.0 (480)}.
         Speeds in Mb/s as Linux writes them ("12", "480", "5000"); "" when unknown."""
-        datos = {"velocidad": "", "velocidad_mas": False, "bcd": None, "capaz": "", "capaz_mas": False, "puerto_hs": None}
+        datos = {"velocidad": "", "velocidad_mas": False, "bcd": None, "capaz": "", "capaz_mas": False, "puerto_hs": None,
+                 "i_fabricante": 0}
         r = self.pedir(IOCTL_CONNECTION_INFORMATION_EX, puerto.to_bytes(4, "little") + bytes(60), 512)
         if not r or len(r) < 24:
             return datos
         datos["velocidad"] = VELOCIDADES.get(r[23], "")
         datos["bcd"] = int.from_bytes(r[6:8], "little")     # device descriptor: bcdUSB at offset 2
+        datos["i_fabricante"] = r[18]                        # device descriptor: iManufacturer at offset 14
         # USB_NODE_CONNECTION_INFORMATION_EX_V2: SupportedUsbProtocols (bytes 8-11) and Flags (bytes 12-15).
         # A USB 3 device is reported by the EX question as "high speed" (480): only these flags tell
         # it runs at USB 3 speed. Flags: 1 = operating at SuperSpeed (5 Gb/s), 2 = SuperSpeed capable,
@@ -213,6 +215,31 @@ class Hub:
         # configuration descriptor)
         unidad = 8 if (velocidad.isdigit() and int(velocidad) >= 5000) else 2
         return "%dmA" % (cfg[8] * unidad), bool(cfg[7] & 0x40)
+
+    def _cadena(self, puerto, indice, idioma):
+        """String descriptor number "indice" of what is on a port, as raw bytes of the descriptor, or None."""
+        # USB_DESCRIPTOR_REQUEST: ConnectionIndex (4) + SetupPacket (8: bmRequest 0x80, bRequest 6 =
+        # GET_DESCRIPTOR, wValue = string descriptor 3 << 8 | index, wIndex = language, wLength 255) + room
+        pedido = (puerto.to_bytes(4, "little") + bytes([0x80, 6]) + ((3 << 8) | indice).to_bytes(2, "little")
+                  + idioma.to_bytes(2, "little") + (255).to_bytes(2, "little") + bytes(255))
+        r = self.pedir(IOCTL_GET_DESCRIPTOR_FROM_NODE_CONNECTION, pedido, len(pedido))
+        if not r or len(r) < 14 or r[13] != 3:              # bDescriptorType 3 = string
+            return None
+        return r[12:12 + min(r[12], len(r) - 12)]
+
+    def fabricante(self, puerto, indice):
+        """Manufacturer text the device reports (its iManufacturer string), what Linux shows as
+        "manufacturer"; "" if it has none. Like Linux, in the first language the device lists (string
+        descriptor 0). Standard requests the hub makes, the same ones "USB View" makes."""
+        if not indice:
+            return ""
+        idiomas = self._cadena(puerto, 0, 0)
+        if not idiomas or len(idiomas) < 4:
+            return ""
+        texto = self._cadena(puerto, indice, int.from_bytes(idiomas[2:4], "little"))
+        if not texto or len(texto) < 2:
+            return ""
+        return texto[2:len(texto) - (len(texto) % 2)].decode("utf-16-le", "replace").strip("\0 ")
 
     def conector(self, puerto):
         """(user connector?, Type-C?, companion port number) of a port, or None if Windows does not say."""
@@ -410,7 +437,7 @@ def leer():
             "ruta": r,
             "raiz": raiz,
             "vidpid": ("%s:%s" % (m.group(1), m.group(2))).lower() if m else ":",
-            "fabricante": "",
+            "fabricante": "",                 # filled by velocidades(), from the hub
             "producto": producto or (prop(dn, DRP_DEVICEDESC) or ""),
             "serie_completa": serie,
             "clase": clase,
@@ -445,8 +472,8 @@ def padre_y_puerto(r):
 
 
 def velocidades(crudos):
-    """Fills each device's speed and declared power by asking the hub it is plugged into (opened once
-    per hub)."""
+    """Fills each device's speed, declared power and manufacturer by asking the hub it is plugged into
+    (opened once per hub)."""
     por_hub = {}
     for r, d in crudos.items():
         if d["raiz"]:
@@ -464,6 +491,7 @@ def velocidades(crudos):
                 for n, d, clave in lista:
                     datos = h.velocidad(n)
                     datos["consumo"], datos["autoalimentado"] = h.consumo(n, datos["velocidad"])
+                    datos["fabricante"] = h.fabricante(n, datos.pop("i_fabricante", 0))
                     d.update(datos)
                     if datos["velocidad"]:
                         _vel_cache[clave] = datos
@@ -507,8 +535,8 @@ def conectores_raiz(crudos):
 
 
 def conectores(crudos):
-    """PC connectors on Windows: the ports of the root hubs that have something plugged in and are
-    removable. (Empty connectors need to ask the hub directly; not done yet.)
+    """PC connectors on Windows: the user-visible ports the root hubs describe, empty ones included
+    (conectores_raiz); if a root hub does not describe them, the occupied removable ports.
     A USB 3 hub uses two root ports at once (its USB 3 controller and its USB 2 controller): both have
     the same ContainerId, so their two ports are one connector (like "peer" on Linux).
     Returns the same shape as nucleo.conectores(): ({key: {...}}, {port: key})."""

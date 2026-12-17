@@ -116,8 +116,10 @@ Debajo de "Esta PC" aparecen los conectores externos, también los vacíos. Linu
 máquina: cuántos hay (`connect_type` = `hotplug`), si cada uno tiene par USB 3 (`peer`) y la
 velocidad máxima del controlador. La **forma** (USB-A o USB-C) solo la informa si la PC publica
 `/sys/class/typec`; si no, se elige en la web, junto con un nombre ("izquierdo", "derecho atrás").
-Eso se guarda en `banco.local.json` **por máquina** (fabricante y modelo), así el mismo programa
-sirve en otra PC sin mezclar datos. La velocidad real del conector la da el fabricante: el
+Eso se guarda en `banco.local.json` **por máquina** (el nombre del equipo, el mismo que sale en el
+título "Mapa USB <PC>": `hostname` en Linux, `COMPUTERNAME` en Windows), así el mismo programa sirve en
+otra PC sin mezclar datos. Versiones anteriores lo guardaban en Linux por fabricante y modelo: eso se
+sigue viendo y pasa al nombre del equipo la próxima vez que guardás algo de un conector. La velocidad real del conector la da el fabricante: el
 controlador puede llegar a más.
 
 ## En Windows
@@ -133,11 +135,12 @@ Le pregunta directo a Windows (`windows.py`, con `cfgmgr32.dll`). Diferencias co
   se abre el hub, nunca el dispositivo.
 - El consumo que declara cada dispositivo (bMaxPower) se lee igual, a través de su hub: el descriptor
   de configuración estándar, el mismo que lee Windows al enchufarlo. Es lo que el aparato declara, no
-  una medición. Todavía no se muestran la velocidad máxima del controlador ni quién usa un puerto COM.
+  una medición. El fabricante que informa el aparato (su texto `iManufacturer`, lo que Linux llama
+  `manufacturer`) también se le pide al hub. Todavía no se muestran la velocidad máxima del controlador
+  ni quién usa un puerto COM.
 - Un hub USB 3 tiene dos controladores por dentro, uno USB 3 y otro USB 2, conectados a todas sus bocas:
   cada boca trabaja como 2.0 o 3.0 según lo que se enchufe. El sistema ve los dos controladores (dos
   rutas), pero se muestra como un solo hub, también en Linux.
-- La PC se identifica por su nombre en Windows (`COMPUTERNAME`).
 
 ## Cómo decide qué es externo
 
@@ -198,7 +201,9 @@ python3 -m unittest discover usbmap/pruebas
 ```
 
 Usan un árbol USB simulado y un banco en una carpeta temporal: no tocan los USB reales ni tu
-`banco.local.json`.
+`banco.local.json`. `test_paridad.py` arma el mismo banco como lo ve Linux y como lo ve Windows y
+exige el mismo mapa en los dos. En Linux corren las dos partes; en Windows la parte de Linux se saltea,
+porque el `/sys` simulado tiene carpetas con `:` en el nombre y Windows no las admite.
 
 ## Archivos
 
