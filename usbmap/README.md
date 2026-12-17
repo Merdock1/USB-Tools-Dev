@@ -114,8 +114,10 @@ Under "Esta PC" (this PC) the external connectors are listed, empty ones include
 machine: how many there are (`connect_type` = `hotplug`), whether each one has a USB 3 peer (`peer`)
 and the controller's maximum speed. The **shape** (USB-A or USB-C) is only reported if the PC publishes
 `/sys/class/typec`; otherwise it is chosen on the page, together with a name ("left", "right back").
-This is stored in `banco.local.json` **per machine** (vendor and model), so the same program works on
-another PC without mixing data. The connector's real speed comes from the PC maker: the controller may
+This is stored in `banco.local.json` **per machine** (the computer's name, the same one shown in the
+title "Mapa USB <PC>": `hostname` on Linux, `COMPUTERNAME` on Windows), so the same program works on
+another PC without mixing data. Older versions stored it on Linux by vendor and model: that is still
+shown, and moves to the computer's name the next time you save something about a connector. The connector's real speed comes from the PC maker: the controller may
 support more.
 
 ## On Windows
@@ -130,11 +132,12 @@ It asks Windows directly (`windows.py`, through `cfgmgr32.dll`). Differences wit
   to the hubs, like the "USB View" tool of Windows: only the hub is opened, never the device.
 - The power each device declares (bMaxPower) is read the same way, through its hub: the standard
   configuration descriptor that Windows also reads when it is plugged in. It is what the device
-  declares, not a measure. The controller's maximum speed and who is using a COM port are not shown yet.
+  declares, not a measure. The manufacturer the device reports (its `iManufacturer` string, what Linux
+  calls `manufacturer`) is also asked to the hub. The controller's maximum speed and who is using a COM
+  port are not shown yet.
 - A USB 3 hub has two controllers inside, a USB 3 one and a USB 2 one, wired to all its ports: each
   port works as 2.0 or 3.0 depending on what is plugged in. The system sees both controllers (two
   paths), but it is shown as one hub, on Linux too.
-- The PC is identified by its Windows name (`COMPUTERNAME`).
 
 ## How it decides what is external
 
@@ -194,7 +197,9 @@ python3 -m unittest discover usbmap/pruebas
 ```
 
 They use a fake USB tree and a bank in a temporary folder: they never touch the real USB ports nor your
-`banco.local.json`.
+`banco.local.json`. `test_paridad.py` builds the same bench as Linux sees it and as Windows sees it and
+requires the same map on both. On Linux both parts run; on Windows the Linux part is skipped, because the
+fake `/sys` has folders with `:` in their names and Windows does not allow them.
 
 ## Files
 

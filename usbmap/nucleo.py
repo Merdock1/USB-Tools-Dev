@@ -12,6 +12,7 @@ import locale
 import os
 import re
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -619,11 +620,42 @@ def mA(texto):
 
 
 def maquina():
-    """Identifies the PC (connector names are stored per machine)."""
+    """Name of this computer, the same idea on both systems: shown in the title ("Mapa USB <PC>") and used to
+    store connector names per machine. Windows: COMPUTERNAME. Linux: the host name the kernel holds
+    (/proc/sys/kernel/hostname, the same "hostname" prints)."""
     if ES_WINDOWS:
         return os.environ.get("COMPUTERNAME", "") or "esta PC"
+    return leer(ruta("proc/sys/kernel/hostname")) or socket.gethostname() or "esta PC"
+
+
+def maquina_vieja():
+    """Key older versions used on Linux for this PC's connectors (maker and model, from DMI); "" on Windows,
+    whose key did not change. Connectors noted under it are still shown, and move to the new key on the next save."""
+    if ES_WINDOWS:
+        return ""
     m = "%s %s" % (leer(ruta("sys/class/dmi/id/sys_vendor")), leer(ruta("sys/class/dmi/id/product_version")) or leer(ruta("sys/class/dmi/id/product_name")))
     return m.strip() or "esta PC"
+
+
+def conectores_guardados(banco):
+    """This PC's section of "conectores" in the bank (for showing): under its name, or else under the old Linux key."""
+    con = seccion(banco, "conectores")
+    datos = con.get(maquina())
+    if datos is None and maquina_vieja():
+        datos = con.get(maquina_vieja())
+    return datos if isinstance(datos, dict) else {}
+
+
+def _conectores_para_guardar(banco):
+    """This PC's section of "conectores", to edit: what was under the old Linux key moves to the PC's name."""
+    con = banco.setdefault("conectores", {})
+    pc, vieja = maquina(), maquina_vieja()
+    if pc not in con and vieja and vieja != pc and isinstance(con.get(vieja), dict):
+        con[pc] = con.pop(vieja)
+    datos = con.setdefault(pc, {})
+    if not isinstance(datos, dict):
+        raise BancoDanado('los conectores de "%s" no tienen la forma esperada' % pc)
+    return datos
 
 
 def conectores(todos=None):
@@ -824,8 +856,7 @@ def externos(todos):
                 v["aviso"] = "lo conectado pide %d mA y un puerto %s da %d mA" % (
                     v["consumo_debajo"], "USB 3" if v["limite_puerto"] > 500 else "USB 2.0", v["limite_puerto"])
     # the PC connectors, empty ones included
-    datos = seccion(cargar_banco(), "conectores").get(maquina(), {})
-    datos = datos if isinstance(datos, dict) else {}
+    datos = conectores_guardados(cargar_banco())
     orden = datos.get("_orden", []) if isinstance(datos.get("_orden"), list) else []
     for c, g in grupos.items():
         usuario = datos.get(c) if isinstance(datos.get(c), dict) else {}
@@ -852,11 +883,9 @@ def guardar_conector(clave, forma=None, nombre=None):
         raise ValueError("forma inválida")
     if nombre is not None:
         nombre = nombre.strip()[:40]
-    pc = maquina()
-
     def cambio(banco):
         """Notes the connector's shape and/or name."""
-        c = banco.setdefault("conectores", {}).setdefault(pc, {}).setdefault(clave, {})
+        c = _conectores_para_guardar(banco).setdefault(clave, {})
         if not isinstance(c, dict):
             raise BancoDanado('el conector "%s" no tiene la forma esperada' % clave)
         if forma is not None:
@@ -917,11 +946,9 @@ def guardar_orden(lista):
     """Order in which this PC's connectors are shown (top to bottom)."""
     if not isinstance(lista, list) or not all(isinstance(x, str) and re.match(r"^usb\d+-port\d+$", x) for x in lista):
         raise ValueError("orden inválido")
-    pc = maquina()
-
     def cambio(banco):
         """Stores the order of this PC's connectors."""
-        banco.setdefault("conectores", {}).setdefault(pc, {})["_orden"] = lista[:32]
+        _conectores_para_guardar(banco)["_orden"] = lista[:32]
     modificar_banco(cambio)
 
 

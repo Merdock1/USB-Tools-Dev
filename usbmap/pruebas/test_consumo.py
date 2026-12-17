@@ -1,4 +1,4 @@
-"""Declared power: read from the hub on Windows, and the warning when a hub powered by the PC asks too much."""
+"""Declared power and manufacturer: read from the hub on Windows, and the warning when a hub powered by the PC asks too much."""
 import os
 import sys
 import unittest
@@ -39,6 +39,41 @@ class ConsumoWindows(unittest.TestCase):
         """If the hub does not answer, or answers something that is not a configuration descriptor, nothing is made up."""
         self.assertEqual(hub_falso(None).consumo(1, "480"), ("", False))
         self.assertEqual(hub_falso(bytes(12) + bytes([18, 1, 0, 2, 0, 0, 0, 64, 0])).consumo(1, "480"), ("", False))
+
+
+def hub_cadenas(cadenas):
+    """A windows.Hub that answers string descriptor requests from {(index, language): text}; None if missing."""
+    h = windows.Hub.__new__(windows.Hub)
+    h.h = None
+
+    def pedir(codigo, entrada, largo=512):
+        indice, tipo, idioma = entrada[6], entrada[7], int.from_bytes(entrada[8:10], "little")
+        if codigo != windows.IOCTL_GET_DESCRIPTOR_FROM_NODE_CONNECTION or tipo != 3 or (indice, idioma) not in cadenas:
+            return None
+        v = cadenas[(indice, idioma)]
+        cuerpo = v if isinstance(v, bytes) else v.encode("utf-16-le")
+        return entrada[:12] + bytes([2 + len(cuerpo), 3]) + cuerpo
+    h.pedir = pedir
+    return h
+
+
+class FabricanteWindows(unittest.TestCase):
+    def test_en_el_primer_idioma(self):
+        """The manufacturer text, asked in the first language the device lists (like Linux)."""
+        h = hub_cadenas({(0, 0): (0x0409).to_bytes(2, "little") + (0x0c0a).to_bytes(2, "little"),
+                         (1, 0x0409): "Netac"})
+        self.assertEqual(h.fabricante(4, 1), "Netac")
+
+    def test_sin_fabricante(self):
+        """iManufacturer 0 (it has none), or the device does not answer: "" (nothing is made up)."""
+        self.assertEqual(hub_cadenas({}).fabricante(4, 0), "")
+        self.assertEqual(hub_cadenas({}).fabricante(4, 1), "")
+        self.assertEqual(hub_cadenas({(0, 0): (0x0409).to_bytes(2, "little")}).fabricante(4, 1), "")
+
+    def test_indice_desde_la_conexion(self):
+        """The iManufacturer index comes from the device descriptor the hub returns (offset 14)."""
+        r = bytes(4) + bytes([18, 1, 0, 2, 0, 0, 0, 64, 0x34, 0x12, 1, 0, 0, 1, 7, 2, 3, 1]) + bytes([1, 1])
+        self.assertEqual(hub_falso(r).velocidad(1)["i_fabricante"], 7)
 
 
 class AvisoDeEnergia(Prueba):
