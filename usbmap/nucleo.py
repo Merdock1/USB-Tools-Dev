@@ -8,12 +8,16 @@ It never opens a serial port.
 """
 import hashlib
 import json
+import locale
 import os
 import re
+import shutil
 import sys
+import threading
 import time
 
 ES_WINDOWS = os.name == "nt"
+ES_LINUX = sys.platform.startswith("linux")   # tests set it to read a fake /sys tree on any system
 if ES_WINDOWS:
     import windows
 
@@ -193,7 +197,7 @@ def sistema():
     """"" if this system is supported; otherwise a message explaining why nothing can be shown."""
     if ES_WINDOWS:
         return ""
-    if sys.platform.startswith("linux"):
+    if ES_LINUX:
         return "" if os.path.isdir(ruta("sys/bus/usb/devices")) else \
             "Este Linux no publica /sys/bus/usb/devices (¿WSL o un contenedor?): no se pueden leer los USB."
     return "Este sistema (%s) todavía no está soportado: funciona en Linux y en Windows." % sys.platform
@@ -203,9 +207,7 @@ def escanear():
     """Returns {path: device} for every USB device (internal ones included)."""
     alias = cargar_json("alias.json", "dispositivos")
     ocultar = cargar_json("alias.json", "ocultar")
-    propios = cargar_banco().get("nombres", {})
-    if not isinstance(propios, dict):
-        propios = {}
+    propios = seccion(cargar_banco(), "nombres")
     todos = {}
     if ES_WINDOWS:
         for n, d in windows.leer().items():
@@ -215,7 +217,7 @@ def escanear():
             todos[n] = completar(d, alias, ocultar, propios)
         maximas(todos)
         return todos
-    if not sys.platform.startswith("linux"):
+    if not ES_LINUX:
         return todos
     base = ruta("sys/bus/usb/devices")
     byid = mapa_byid()
@@ -401,32 +403,152 @@ def completar(d, alias, ocultar, propios):
 
 
 BANCO = "banco.local.json"   # bench data noted by the owner (kept out of git)
+# Expected shape of each section; a section with another shape makes the file "damaged"
+SECCIONES = {"nombres": dict, "alimentacion": dict, "conectores": dict, "nombres_usados": list}
+_hilos = threading.Lock()    # one save at a time inside this program (the web page serves requests in parallel)
+
+
+class BancoDanado(ValueError):
+    """banco.local.json exists but cannot be read safely: saving is refused so nothing is lost."""
+
+    def __str__(self):
+        """Message for the console and the page: what is wrong and what to do."""
+        return ("%s está dañado (%s): no se guarda para no perder datos. Arreglalo a mano o reemplazalo "
+                "por la copia anterior, %s.bak (ver README)" % (BANCO, self.args[0] if self.args else "?", BANCO))
+
+
+def _banco_ruta(extra=""):
+    """Path of banco.local.json (or of its .bak / .lock / .tmp companions)."""
+    return os.path.join(AQUI, BANCO + extra)
+
+
+def _leer_json_banco():
+    """Content of banco.local.json as read from disk: {} if it does not exist; raises BancoDanado if it is
+    not a JSON object. Written in UTF-8; files written by older versions on Windows used the system code
+    page, so that is accepted too (saved as UTF-8 next time)."""
+    try:
+        with open(_banco_ruta(), "rb") as f:
+            crudo = f.read()
+    except FileNotFoundError:
+        return {}
+    try:
+        texto = crudo.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            texto = crudo.decode(locale.getpreferredencoding(False))
+        except (UnicodeDecodeError, LookupError):
+            raise BancoDanado("no es texto legible")
+    try:
+        d = json.loads(texto)
+    except ValueError:
+        raise BancoDanado("no es JSON válido, ¿quedó cortado?")
+    if not isinstance(d, dict):
+        raise BancoDanado("no es un objeto JSON")
+    return d
+
+
+def leer_banco():
+    """Reads banco.local.json strictly, to save: {} if it does not exist; raises BancoDanado if it is
+    broken (cut JSON, not an object, or a known section with the wrong shape)."""
+    d = _leer_json_banco()
+    for clave, tipo in SECCIONES.items():
+        if clave in d and not isinstance(d[clave], tipo):
+            raise BancoDanado('"%s" no tiene la forma esperada' % clave)
+    con = d.get("conectores", {})
+    if not all(isinstance(m, dict) and all(isinstance(c, (dict, list)) for c in m.values()) for m in con.values()):
+        raise BancoDanado('"conectores" no tiene la forma esperada')
+    return d
 
 
 def cargar_banco():
-    """Reads banco.local.json (what the owner noted). Returns {} if missing or broken."""
+    """banco.local.json for showing: never fails, so the map keeps working. A section with the wrong shape
+    is skipped by seccion() and the rest is still shown; a file that is not JSON counts as empty.
+    Saving a damaged file is refused (see leer_banco)."""
     try:
-        with open(os.path.join(AQUI, BANCO)) as f:
-            d = json.load(f)
-            return d if isinstance(d, dict) else {}
+        return _leer_json_banco()
     except (OSError, ValueError):
         return {}
+
+
+def seccion(banco, clave):
+    """A section of the bank with the right shape ({} or [] if missing)."""
+    v = banco.get(clave)
+    return v if isinstance(v, SECCIONES.get(clave, dict)) else SECCIONES.get(clave, dict)()
+
+
+class _Candado:
+    """Lock shared with other programs using the same bank (web.py and consola.py open at once):
+    a .lock file locked with the standard library (msvcrt on Windows, fcntl on Linux)."""
+
+    def __enter__(self):
+        """Waits until no other program is saving (Windows gives up after about 10 s with OSError)."""
+        self.f = open(_banco_ruta(".lock"), "a+b")
+        if ES_WINDOWS:
+            import msvcrt
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        """Releases the lock."""
+        try:
+            if ES_WINDOWS:
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.f.close()
+
+
+def modificar_banco(cambio):
+    """The only way to save the bank: under the lock, reads it (refusing a damaged one), applies "cambio"
+    (a function that edits the dict), keeps a copy of the previous version in .bak and replaces the file
+    through a temporary file of its own, so a cut save never leaves half a file."""
+    with _hilos, _Candado():
+        banco = leer_banco()
+        cambio(banco)
+        destino = _banco_ruta()
+        tmp = _banco_ruta(".%d.%d.tmp" % (os.getpid(), threading.get_ident()))
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(banco, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(destino):
+                shutil.copyfile(destino, _banco_ruta(".bak"))
+            for intento in range(20):
+                try:
+                    os.replace(tmp, destino)
+                    break
+                except PermissionError:
+                    # Windows: another program may be reading the file right now; it is released in a moment
+                    if intento == 19:
+                        raise
+                    time.sleep(0.05)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
 
 def guardar_alimentacion(ruta_usb, valor):
     """Notes where a hub takes its power from: "pc", "externa" (external) or "" (unknown)."""
     if not re.match(r"^\d+-[\d.]+$", ruta_usb) or valor not in ("pc", "externa", ""):
         raise ValueError("dato inválido")
-    banco = cargar_banco()
-    alim = banco.setdefault("alimentacion", {})
-    if valor:
-        alim[ruta_usb] = valor
-    else:
-        alim.pop(ruta_usb, None)
-    tmp = os.path.join(AQUI, BANCO + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(banco, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, os.path.join(AQUI, BANCO))
+
+    def cambio(banco):
+        """Notes or clears the hub's power."""
+        alim = banco.setdefault("alimentacion", {})
+        if valor:
+            alim[ruta_usb] = valor
+        else:
+            alim.pop(ruta_usb, None)
+    modificar_banco(cambio)
 
 
 def mA(texto):
@@ -615,7 +737,7 @@ def externos(todos):
                     x["padre"] = hs
     # Hub power: what the owner notes wins; the hub's "self-powered" bit is only what the hub
     # declares, and many cheap hubs declare it without having a power supply.
-    alim = cargar_banco().get("alimentacion", {})
+    alim = seccion(cargar_banco(), "alimentacion")
     for n, v in visibles.items():
         v["alimentacion"] = alim.get(n, "") if v["tipo"] == "hub" else ""
 
@@ -636,10 +758,11 @@ def externos(todos):
             if v["alimentacion"] != "externa" and v["consumo_debajo"] > 500:
                 v["aviso"] = "lo conectado pide %d mA y un puerto USB 2.0 da 500 mA" % v["consumo_debajo"]
     # the PC connectors, empty ones included
-    datos = cargar_banco().get("conectores", {}).get(maquina(), {})
+    datos = seccion(cargar_banco(), "conectores").get(maquina(), {})
+    datos = datos if isinstance(datos, dict) else {}
     orden = datos.get("_orden", []) if isinstance(datos.get("_orden"), list) else []
     for c, g in grupos.items():
-        usuario = datos.get(c, {})
+        usuario = datos.get(c) if isinstance(datos.get(c), dict) else {}
         forma = usuario.get("forma") or ("C" if g["typec"] else "")
         ocupado = any(v["padre"] == "con:" + c for v in visibles.values())
         if not ocupado and not g["tipo_conexion"].startswith("hotplug") and "unknown" not in g["tipo_conexion"]:
@@ -663,16 +786,18 @@ def guardar_conector(clave, forma=None, nombre=None):
         raise ValueError("forma inválida")
     if nombre is not None:
         nombre = nombre.strip()[:40]
-    banco = cargar_banco()
-    c = banco.setdefault("conectores", {}).setdefault(maquina(), {}).setdefault(clave, {})
-    if forma is not None:
-        c["forma"] = forma
-    if nombre is not None:
-        c["nombre"] = nombre
-    tmp = os.path.join(AQUI, BANCO + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(banco, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, os.path.join(AQUI, BANCO))
+    pc = maquina()
+
+    def cambio(banco):
+        """Notes the connector's shape and/or name."""
+        c = banco.setdefault("conectores", {}).setdefault(pc, {}).setdefault(clave, {})
+        if not isinstance(c, dict):
+            raise BancoDanado('el conector "%s" no tiene la forma esperada' % clave)
+        if forma is not None:
+            c["forma"] = forma
+        if nombre is not None:
+            c["nombre"] = nombre
+    modificar_banco(cambio)
 
 
 def guardar_nombre(ruta_usb, nombre):
@@ -684,36 +809,35 @@ def guardar_nombre(ruta_usb, nombre):
     if d is None:
         raise ValueError("no está conectado")
     nombre = (nombre or "").strip()[:40]
-    banco = cargar_banco()
-    nombres = banco.setdefault("nombres", {})
-    if d["por_serie"]:
-        clave = d["clave"]
-    else:
-        # no useful serial: the name stays with this location; old keys valid for any location are
-        # removed, so an identical board does not show up with this name
-        clave = d["lugar"]
-        nombres.pop(d["clave"], None)
-        if d["serie_completa"]:
-            nombres.pop("serie:" + d["serie_completa"], None)
-    if nombre:
-        nombres[clave] = nombre
-        usados = banco.setdefault("nombres_usados", [])
-        if nombre not in usados:
-            usados.append(nombre)
-            del usados[:-300]
-    else:
-        nombres.pop(clave, None)
-    tmp = os.path.join(AQUI, BANCO + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(banco, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, os.path.join(AQUI, BANCO))
+
+    def cambio(banco):
+        """Stores or clears the name under the device's key."""
+        nombres = banco.setdefault("nombres", {})
+        if d["por_serie"]:
+            clave = d["clave"]
+        else:
+            # no useful serial: the name stays with this location; old keys valid for any location are
+            # removed, so an identical board does not show up with this name
+            clave = d["lugar"]
+            nombres.pop(d["clave"], None)
+            if d["serie_completa"]:
+                nombres.pop("serie:" + d["serie_completa"], None)
+        if nombre:
+            nombres[clave] = nombre
+            usados = banco.setdefault("nombres_usados", [])
+            if nombre not in usados:
+                usados.append(nombre)
+                del usados[:-300]
+        else:
+            nombres.pop(clave, None)
+    modificar_banco(cambio)
 
 
 def nombres_usados():
     """Every name the owner has already typed (to suggest while typing), without duplicates."""
     banco = cargar_banco()
     vistos = []
-    for n in list(banco.get("nombres_usados", [])) + list(banco.get("nombres", {}).values()):
+    for n in seccion(banco, "nombres_usados") + list(seccion(banco, "nombres").values()):
         if isinstance(n, str) and n and n not in vistos:
             vistos.append(n)
     return sorted(vistos, key=str.lower)
@@ -723,12 +847,12 @@ def guardar_orden(lista):
     """Order in which this PC's connectors are shown (top to bottom)."""
     if not isinstance(lista, list) or not all(isinstance(x, str) and re.match(r"^usb\d+-port\d+$", x) for x in lista):
         raise ValueError("orden inválido")
-    banco = cargar_banco()
-    banco.setdefault("conectores", {}).setdefault(maquina(), {})["_orden"] = lista[:32]
-    tmp = os.path.join(AQUI, BANCO + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(banco, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, os.path.join(AQUI, BANCO))
+    pc = maquina()
+
+    def cambio(banco):
+        """Stores the order of this PC's connectors."""
+        banco.setdefault("conectores", {}).setdefault(pc, {})["_orden"] = lista[:32]
+    modificar_banco(cambio)
 
 
 class Vigia:

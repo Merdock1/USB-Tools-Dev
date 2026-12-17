@@ -155,6 +155,28 @@ dispositivo van en su perfil (etapa 3).
 - El alta se anota en el historial unos 2 segundos después de enchufar, cuando el sistema ya le
   asignó el puerto (`/dev/tty…`), así aparece con su nombre y su puerto.
 
+## Lo que anotás (`banco.local.json`)
+
+- Cada guardado escribe un archivo nuevo y recién después reemplaza el anterior, así que un corte de luz
+  no deja el archivo por la mitad. Antes de reemplazarlo guarda la versión anterior en
+  `banco.local.json.bak`.
+- Si la página y la consola guardan al mismo tiempo, se turnan con `banco.local.json.lock` y no se pisan.
+- **Si el archivo está dañado** (JSON cortado, o una parte con otra forma), el mapa sigue funcionando
+  sin lo anotado, pero **no se guarda nada** para no perder lo que había. La consola dice
+  `no se pudo guardar: banco.local.json está dañado (…)`. Para arreglarlo, corregí el archivo a mano o
+  reemplazalo por `banco.local.json.bak`, que es la última versión buena.
+
+## Pruebas
+
+Desde la carpeta del repositorio, en Linux o Windows, sin instalar nada:
+
+```bash
+python3 -m unittest discover usbmap/pruebas
+```
+
+Usan un árbol USB simulado y un banco en una carpeta temporal: no tocan los USB reales ni tu
+`banco.local.json`.
+
 ## Archivos
 
 | Archivo | Qué hace |
@@ -164,4 +186,6 @@ dispositivo van en su perfil (etapa 3).
 | `web.py` | Servidor local y página |
 | `consola.py` | Vista de terminal: solo reescribe las líneas que cambian |
 | `alias.json` | Lista de ocultos |
+| `pruebas/` | Pruebas automáticas (ver "Pruebas") |
 | `banco.local.json` | Lo que anotás desde la web: nombres de los dispositivos, nombres usados (para sugerir), alimentación de los hubs, forma, nombre y orden de los conectores (por máquina). Tiene series completas: **no se sube a git** |
+| `banco.local.json.bak` / `.lock` | Copia de la versión anterior y turno de guardado. Tampoco se suben a git |

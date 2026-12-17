@@ -152,6 +152,28 @@ live in the board profile (stage 3).
 - A new device is added to the history about 2 seconds after being plugged in, once the system has
   assigned its port (`/dev/tty…`), so it appears with its name and port.
 
+## What you note (`banco.local.json`)
+
+- Every save writes a new file and only then replaces the old one, so a power cut never leaves a
+  half-written file. Before replacing it, the previous version is kept in `banco.local.json.bak`.
+- If the page and the terminal view save at the same time, they take turns through
+  `banco.local.json.lock` and do not overwrite each other.
+- **If the file is damaged** (cut JSON, or a part with the wrong shape), the map keeps working without
+  your notes, but **nothing is saved** so what was there is not lost. The terminal view says
+  `no se pudo guardar: banco.local.json está dañado (…)`. To fix it, correct the file by hand or replace
+  it with `banco.local.json.bak`, the last good version.
+
+## Tests
+
+From the repository folder, on Linux or Windows, with nothing to install:
+
+```bash
+python3 -m unittest discover usbmap/pruebas
+```
+
+They use a fake USB tree and a bank in a temporary folder: they never touch the real USB ports nor your
+`banco.local.json`.
+
 ## Files
 
 | File | What it does |
@@ -161,4 +183,6 @@ live in the board profile (stage 3).
 | `web.py` | Local server and web page |
 | `consola.py` | Terminal view: only rewrites the lines that change |
 | `alias.json` | List of hidden devices |
+| `pruebas/` | Automated tests (see "Tests") |
 | `banco.local.json` | What you note on the page: device names, used names (for suggestions), hub power, connector shape/name/order (per machine). It holds full serial numbers: **never committed to git** |
+| `banco.local.json.bak` / `.lock` | Copy of the previous version and save turn. Not committed either |
