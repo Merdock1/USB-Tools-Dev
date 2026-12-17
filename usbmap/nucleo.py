@@ -408,8 +408,24 @@ SECCIONES = {"nombres": dict, "alimentacion": dict, "conectores": dict, "nombres
 _hilos = threading.Lock()    # one save at a time inside this program (the web page serves requests in parallel)
 
 
-class BancoDanado(ValueError):
+class NoGuardado(ValueError):
+    """A save that was refused for a reason the owner should see; "codigo" lets the page translate it."""
+    codigo = "invalido"
+
+
+class NoConectado(NoGuardado):
+    """The device to name is no longer plugged in."""
+    codigo = "no_conectado"
+
+
+class OtroDispositivo(NoGuardado):
+    """While the owner was typing the name, the device on that port was replaced by another one."""
+    codigo = "otro_dispositivo"
+
+
+class BancoDanado(NoGuardado):
     """banco.local.json exists but cannot be read safely: saving is refused so nothing is lost."""
+    codigo = "banco_danado"
 
     def __str__(self):
         """Message for the console and the page: what is wrong and what to do."""
@@ -805,14 +821,18 @@ def guardar_conector(clave, forma=None, nombre=None):
     modificar_banco(cambio)
 
 
-def guardar_nombre(ruta_usb, nombre):
+def guardar_nombre(ruta_usb, nombre, huella=None):
     """Name the owner gives a device. Empty = back to the system name.
-    Stored by serial number; devices without a useful serial store it per model and location."""
+    Stored by serial number; devices without a useful serial store it per model and location.
+    "huella" is the fingerprint of the device the owner was editing: if another device is on that port
+    now, nothing is saved (the name would go to the wrong board)."""
     if not re.match(r"^\d+-[\d.]+$", ruta_usb):
         raise ValueError("ruta inválida")
     d = escanear().get(ruta_usb)
     if d is None:
-        raise ValueError("no está conectado")
+        raise NoConectado("%s ya no está conectado: no se guardó" % ruta_usb)
+    if huella and d["huella"] != huella:
+        raise OtroDispositivo("en %s ahora hay otro dispositivo: no se guardó el nombre" % ruta_usb)
     nombre = (nombre or "").strip()[:40]
 
     def cambio(banco):

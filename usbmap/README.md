@@ -33,6 +33,20 @@ something like `[1] 12345`: that is normal (job and process number); press Enter
 
 If the page says "sin conexión con web.py" (no connection), the program is not running: start it again.
 
+The dot at the top left tells how the reading is going:
+
+| Dot | Meaning |
+|---|---|
+| green, "live" | reading the USB ports normally |
+| amber, "reading the USB ports fails since…" | the last read failed. The map shows the last good one (with its time) and tries again every half second. The full error is in `web.py`'s terminal |
+| red, "no connection with web.py" | the program is not running |
+
+The terminal view does the same: if the reading fails, it says so on the first line and keeps trying.
+
+If something cannot be saved, the page says why at the bottom, for example when `banco.local.json` is
+damaged or when the board on that port is no longer the one you were naming. It only answers requests
+addressed to `127.0.0.1` or `localhost`: another website can neither read it nor note anything.
+
 ### Terminal view
 
 `python3 usbmap/consola.py` shows the same tree in the terminal. It only rewrites the lines that change

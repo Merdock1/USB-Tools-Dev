@@ -34,6 +34,21 @@ La dirección es **http://127.0.0.1:8766**. Al dejarla corriendo, la terminal mu
 
 Si la página dice "sin conexión con web.py", el programa no está corriendo: abrilo de nuevo.
 
+El punto de arriba a la izquierda dice cómo está la lectura:
+
+| Punto | Qué significa |
+|---|---|
+| verde, "en vivo" | lee los USB normalmente |
+| ámbar, "la lectura de los USB falla desde…" | la última lectura falló. El mapa muestra la última buena (con su hora) y se reintenta solo cada medio segundo. El error completo queda en la terminal de `web.py` |
+| rojo, "sin conexión con web.py" | el programa no está corriendo |
+
+La consola hace lo mismo: si la lectura falla, lo dice en la primera línea y sigue intentando.
+
+Si un guardado no se puede hacer, la página lo dice abajo con el motivo, por ejemplo cuando
+`banco.local.json` está dañado o cuando en ese puerto ya hay otra placa distinta de la que estabas
+nombrando. Solo atiende pedidos dirigidos a `127.0.0.1` o `localhost`: otro sitio web no puede leerla
+ni anotar nada.
+
 ### Consola
 
 `python3 usbmap/consola.py` muestra el mismo árbol en la terminal. Solo reescribe las líneas que
