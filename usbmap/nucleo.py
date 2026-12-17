@@ -478,24 +478,29 @@ def seccion(banco, clave):
 
 class _Candado:
     """Lock shared with other programs using the same bank (web.py and consola.py open at once):
-    a .lock file locked with the standard library (msvcrt on Windows, fcntl on Linux)."""
+    a .lock file locked with the standard library (msvcrt on Windows, fcntl on Linux). It goes by the real
+    system (os.name), not by ES_WINDOWS, which the tests change to read a fake Linux tree."""
 
     def __enter__(self):
         """Waits until no other program is saving (Windows gives up after about 10 s with OSError)."""
         self.f = open(_banco_ruta(".lock"), "a+b")
-        if ES_WINDOWS:
-            import msvcrt
-            self.f.seek(0)
-            msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        except BaseException:
+            self.f.close()
+            raise
         return self
 
     def __exit__(self, *a):
         """Releases the lock."""
         try:
-            if ES_WINDOWS:
+            if os.name == "nt":
                 import msvcrt
                 self.f.seek(0)
                 msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
