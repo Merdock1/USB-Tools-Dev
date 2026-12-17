@@ -260,8 +260,60 @@ dd{cursor:copy;border-radius:4px} dd:hover{background:var(--panel2);color:var(--
 .sug{position:absolute;left:52px;top:100%;z-index:20;margin-top:2px;min-width:220px;max-height:190px;overflow:auto;background:var(--panel);border:1px solid var(--linea);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .sug div{padding:4px 10px;font-size:12px;cursor:pointer;color:var(--texto)}
 .sug div.sel,.sug div:hover{background:var(--panel2);color:var(--c)}
+
+/* Readability: three-line header, state pill, specs in aligned columns colored by USB generation */
+:root{--suave:#9aa3b0;--g1:#a8b0bc;--g2:#b4a7ff;--g3:#5aa9ff;--g4:#2dd4bf;--tipo:#d5dae2}
+@media (prefers-color-scheme: light){:root{--suave:#5f6773;--g1:#5f6773;--g2:#6d5bd0;--g3:#1d6fd1;--g4:#0f8f80;--tipo:#3a4250}}
+header{row-gap:4px;padding:22px 28px 10px}
+h1{font-size:20px}
+#ayuda{order:5;flex-basis:100%}
+#ref{order:6;flex-basis:100%;opacity:.85}
+.ref b{font-size:12px}
+#estado{display:inline-flex;align-items:center;padding:3px 12px 3px 10px;border-radius:999px;font-size:13px;
+ color:var(--verde);background:color-mix(in srgb,var(--verde) 12%,transparent);border:1px solid color-mix(in srgb,var(--verde) 40%,transparent)}
+#estado:has(#punto.falla){color:var(--aviso);background:color-mix(in srgb,var(--aviso) 12%,transparent);border-color:color-mix(in srgb,var(--aviso) 40%,transparent)}
+#estado:has(#punto.caido){color:var(--rojo);background:color-mix(in srgb,var(--rojo) 12%,transparent);border-color:color-mix(in srgb,var(--rojo) 40%,transparent)}
+main{grid-template-columns:minmax(0,1280px) 340px;justify-content:start}
+.nodo{container-type:inline-size}
+.cab{gap:8px;row-gap:6px}
+.nodo{padding:9px 14px}
+.lugar{font:500 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--suave);margin-left:4px}
+.etq{font-size:12px;padding:2px 8px;border-radius:6px;border-color:transparent;background:color-mix(in srgb,var(--panel2) 70%,transparent)}
+.alim{font-size:12px;gap:6px;margin-left:4px}
+.alim button,.copiar,.mover button{border-radius:6px}
+.alim button,.mover button{border-color:var(--linea)}
+.alim button,.copiar{font-size:12px;padding:2px 10px}
+.nodo:has(.mover) .alim{margin-left:auto}
+/* specs: type, top speed and current speed, same columns on every card (aligned to the right edge) */
+.cab .tty{order:49;margin-left:auto}
+.cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{background:none;border:none;padding:0;font-size:13px;white-space:nowrap}
+.cab .etq.tipo{order:50;margin-left:auto;width:130px;color:var(--tipo);font-weight:500}
+.cab .tty~.etq.tipo{margin-left:12px}
+.cab .etq.mx{order:51;width:250px}
+.cab .etq.ah{order:52;width:150px}
+.cab .etq i{font-style:normal;font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--suave);margin-right:4px}
+.cab .etq b{font-weight:600;color:var(--texto);font-variant-numeric:tabular-nums}
+.cab .etq.g1 b{color:var(--g1)} .cab .etq.g2 b{color:var(--g2)} .cab .etq.g3 b{color:var(--g3)} .cab .etq.g4 b{color:var(--g4)}
+.cab .etq.ah.av,.cab .etq.ah.av b{color:var(--aviso);border:none}
+.copiar{order:58;margin-left:14px;opacity:.55;transition:opacity .2s}
+.nodo:hover .copiar{opacity:1}
+/* warnings (slower than it can, too much current) on their own line, and the card outlined in amber */
+.cab:has(.lentoav,.etq.av:not(.ah))::after{content:"";flex-basis:100%;order:59}
+.cab .etq.lentoav,.cab .etq.av:not(.ah){order:60;padding:3px 10px;color:var(--aviso);background:color-mix(in srgb,var(--aviso) 12%,transparent);border:1px solid color-mix(in srgb,var(--aviso) 45%,transparent)}
+.cab .etq.av:not(.ah)::before{content:"⚠ "}
+.nodo:has(.lentoav,.etq.av:not(.ah)){border-color:color-mix(in srgb,var(--aviso) 60%,transparent);border-left-color:var(--c);background:color-mix(in srgb,var(--aviso) 5%,var(--panel))}
+/* narrow cards (small window, deep in the tree): the specs follow the name instead of fixed columns */
+@container (max-width:900px){
+ .cab .tty,.cab .etq.tipo,.cab .tty~.etq.tipo{margin-left:0}
+ .cab .etq.tipo,.cab .etq.mx,.cab .etq.ah{width:auto;margin-right:10px}
+ .copiar{margin-left:auto}
+}
+aside h2{display:flex;justify-content:space-between}
+aside h2 .n{text-transform:none;letter-spacing:0;font-weight:400}
+.ev{font-size:13px;padding:5px 0}
+.ev time{font-size:12px;font-variant-numeric:tabular-nums}
 </style></head><body>
-<header><h1 id="titulo"></h1><span class="sub"><span id="punto"></span><span id="txt"></span></span>
+<header><h1 id="titulo"></h1><span class="sub" id="estado"><span id="punto"></span><span id="txt"></span></span>
 <span class="idioma"><button data-l="es">ES</button><button data-l="en">EN</button></span>
 <span class="sub" id="ayuda"></span><span class="sub ref" id="ref"></span></header>
 <div id="copiado"></div>
@@ -299,7 +351,7 @@ const EN={'Mapa USB del banco':'Test bench USB map','conectando…':'connecting�
  'la lectura de los USB falla desde':'reading the USB ports fails since','última lectura buena':'last good read','ninguna':'none',
  'banco.local.json está dañado: no se guardó para no perder datos (ver README)':'banco.local.json is damaged: nothing was saved, so nothing is lost (see README)',
  'en ese puerto ahora hay otro dispositivo: no se guardó el nombre':'another device is on that port now: the name was not saved',
- 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data',
+ 'ya no está conectado: no se guardó':'it is no longer plugged in: nothing was saved','dato inválido':'invalid data','evento':'event','eventos':'events',
  'STM32 en modo carga (HID de WeAct)':'STM32 in bootloader mode (WeAct HID)','STM32 en modo carga (DFU)':'STM32 in bootloader mode (DFU)','RP2040 en modo carga (BOOTSEL)':'RP2040 in bootloader mode (BOOTSEL)'};
 let IDIOMA='es';
 try{IDIOMA=localStorage.getItem('usbmap_idioma')||((navigator.language||'').toLowerCase().startsWith('es')?'es':'en')}catch(e){IDIOMA=(navigator.language||'').toLowerCase().startsWith('es')?'es':'en'}
@@ -309,7 +361,7 @@ function cabecera(){
  document.documentElement.lang=IDIOMA;document.title=T('Mapa USB del banco');
  titulo.textContent=T('Mapa USB del banco');thist.textContent=T('Historial');
  ayuda.textContent=T('De la PC para afuera · clic en el nombre para copiarlo · clic en el resto de la tarjeta para ver el detalle · clic en un dato para copiarlo');
- const b=v=>`<b style="color:var(--${v})">■</b>`;
+ const b=v=>`<b style="color:var(--${v})">●</b>`;
  ref.innerHTML=`${T('Conector')} ${b('libre')}${T('vacío')} ${b('ocupado')}${T('en uso')} · ${T('Hub nivel')} ${[1,2,3,4,5].map(n=>b('h'+n)+n).join(' ')} · ${T('Puerto')} ${[1,2,3,4,5,6,7].map(n=>b('p'+n)+n).join(' ')}`;
  document.querySelectorAll('.idioma button').forEach(x=>x.classList.toggle('on',x.dataset.l===IDIOMA));
  if(!txt.textContent||txt.dataset.e==='')txt.textContent=T('conectando…')}
@@ -343,10 +395,12 @@ function vel(s,mas){const v=+s;if(!v)return'';const t=v<1000?String(v).replace('
 // Top speed with its generation ("USB 3 Gen 2 · 10 Gb/s"): only for the device's top speed, never for the speed it works at now.
 function gen(s,mas){const v=+s;if(!v)return T('sin dato');const g=v<=1.5?'USB 1.1 Low Speed':v<=12?'USB 1.1':v<=480?'USB 2.0':v<=5000?'USB 3 Gen 1':v<=10000?'USB 3 Gen 2':'USB 3 Gen 2x2';return g+' · '+vel(s,mas)}
 // The two speed tags of a device: top (generation) and now (on this PC); amber when it works slower than it can.
+// Color of a speed by USB generation: 1.x grey, 2.0 lilac, 3 Gen 1 blue (like USB 3 port plastics), 10 Gb/s or more teal.
+function gcol(v){v=+v||0;return !v?'':v<=12?'g1':v<=480?'g2':v<10000?'g3':'g4'}
 function etqVel(d){if(!d.velocidad&&!d.velocidad_maxima)return[];
  const lento=T('Va más lento de lo que puede. Suele ser el puerto o el hub; también puede ser el cable.');
- return[`<span class="etq" title="${T('velocidad máxima del aparato')}">${T('máx')} ${esc(gen(d.velocidad_maxima,d.velocidad_maxima_mas))}</span>`,
-  `<span class="etq${d.lento?' av':''}" title="${d.lento?lento:T('velocidad actual en esta PC')}">${T('ahora')} ${esc(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))}${d.lento?' · '+T('más lento de lo que puede'):''}</span>`]}
+ return[`<span class="etq mx ${gcol(d.velocidad_maxima)}" title="${T('velocidad máxima del aparato')}"><i>${T('máx')}</i> <b>${esc(gen(d.velocidad_maxima,d.velocidad_maxima_mas))}</b></span>`,
+  `<span class="etq ah ${gcol(d.velocidad)}${d.lento?' av':''}" title="${d.lento?lento:T('velocidad actual en esta PC')}"><i>${T('ahora')}</i> <b>${esc(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))}</b></span>`].concat(d.lento?[`<span class="etq lentoav">⚠ ${lento}</span>`]:[])}
 const NOMBRE_TIPO={hub:'hub',serie:'puerto serie',mouse:'mouse',teclado:'teclado',hid:'entrada (HID)',almacenamiento:'almacenamiento',red:'red',conector:'conector','cámara':'cámara',audio:'audio','inalámbrico':'inalámbrico',otro:'otro'};
 const TIPO=t=>T(NOMBRE_TIPO[t]||t);
 // Sends what is noted on the page to web.py. The X-Usbmap header keeps other sites from doing it.
@@ -386,7 +440,7 @@ function cuerpo(d){
  const tit=d.nombre||d.nombre_sistema||d.producto||d.chip||d.vidpid;
  const et=[];
  if(d.unidad)et.push(`<span class="etq c">${T('unidad')} ${esc(d.unidad)}</span>`);
- et.push(`<span class="etq">${esc(TIPO(d.tipo))}</span>`);
+ et.push(`<span class="etq tipo">${esc(TIPO(d.tipo))}</span>`);
  if(FAMILIAS.includes(d.familia))et.push(`<span class="etq f">${esc(T(NOMBRE_FAMILIA[d.familia]))}</span>`);
  if(d.chip&&d.chip!==tit)et.push(`<span class="etq">${esc(T(d.chip))}</span>`);
  et.push(...etqVel(d));
@@ -402,7 +456,7 @@ function cuerpo(d){
   [T('ruta USB'),(d.ruta_usb||d.ruta)+(d.conector?' '+T('(conector de la PC)'):'')],['VID:PID',d.vidpid],[T('fabricante'),d.fabricante],[T('producto'),d.producto],
   [T('serie'),d.serie],['drivers',(d.drivers||[]).join(', ')],[T('velocidad máxima del aparato'),d.velocidad||d.velocidad_maxima?gen(d.velocidad_maxima,d.velocidad_maxima_mas):''],[T('velocidad actual en esta PC'),d.velocidad||d.velocidad_maxima?(vel(d.velocidad,d.velocidad_mas)||T('sin dato'))+(d.lento?' · '+T('más lento de lo que puede'):''):''],[T('mitad USB 2 del hub'),d.velocidad_usb2?T('máx')+' '+gen(d.velocidad_usb2_maxima)+' · '+T('ahora')+' '+vel(d.velocidad_usb2)+' · '+T('para lo que es USB 2 o 1.1'):''],[T('consumo declarado'),d.consumo],[T('el hub declara'),d.tipo==='hub'?T(d.autoalimentado?'fuente propia (no confiable)':'toma energía del USB'):''],[T('pide lo conectado debajo'),d.tipo==='hub'&&d.consumo_debajo?d.consumo_debajo+' mA':''],['by-id',(d.byid||[]).join('  ')],
   [T('en uso'),(d.uso||[]).map(u=>u.tty+': '+u.comando+' (pid '+u.pid+')').join(', ')]].filter(x=>x[1]);
- return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(tit)}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
+ return `<div class="cab">${icono(d.tipo)}<span class="tit">${esc(String(tit).trim())}<span class="lugar">-${esc(lugar(d))}</span></span>${et.join('')}${tty}<button class="copiar" title="${T('Copia el nombre y todos los datos')}">${T('copiar')}</button></div>
   <div class="det"><dl>${dl.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>${d.nota?`<div class="nota">${esc(d.nota)}</div>`:''}
   ${d.reciente?'':`<div class="nombre">${T('nombre')} <input maxlength="40" autocomplete="off" placeholder="${esc(d.nombre_sistema)}" value="${esc(d.nombre_usuario)}"><button>${T('guardar')}</button></div>
   <div class="nota">${T(d.por_serie?'Se reconoce por su serie: el nombre la sigue a cualquier conector.':'No tiene serie única: el nombre queda para este modelo en este conector. Si la movés de lugar, hay que volver a ponérselo.')} ${T('Vacío = nombre del sistema.')}</div>`}</div>`;
@@ -466,6 +520,7 @@ function editando(f){const a=document.activeElement;
 // Draws the received snapshot. Only redraws the cards that changed, so nothing flickers.
 function pintar(foto,eventos){
  ultimaFoto=foto;
+ thist.innerHTML=T('Historial')+`<span class="n">${foto.historial.length} ${T(foto.historial.length===1?'evento':'eventos')}</span>`;
 
  const lista=foto.dispositivos.concat(foto.recientes.map(r=>Object.assign({},r,{reciente:true})));
  const ruta=new Set(lista.map(d=>d.ruta));
